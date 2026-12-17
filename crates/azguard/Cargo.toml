@@ -1,0 +1,54 @@
+[package]
+name = "azguard"
+description = "Local Microsoft Entra ID authentication emulator built on Azuniverse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "azguard"
+path = "src/main.rs"
+
+[dependencies]
+azguard-oidc = { workspace = true }
+azuniverse-clock = { workspace = true }
+azuniverse-faults = { workspace = true }
+azuniverse-runtime = { workspace = true }
+azuniverse-seed = { workspace = true }
+azuniverse-store = { workspace = true }
+azuniverse-tls = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+clap = { workspace = true }
+ohno = { workspace = true }
+ring = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+azuniverse-identity = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/azguard-{ version }-{ target }.{ archive-format }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"

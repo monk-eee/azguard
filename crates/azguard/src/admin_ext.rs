@@ -1,0 +1,322 @@
+//! Azguard admin extensions mounted on port `10051` via `Admin::with_routes`:
+//!
+//! - `POST /admin/keys/rotate` — zero-downtime RSA-2048 signing key rotation.
+//! - `POST /admin/tokens/mint` — loopback-only typed token minting for Smokey / FSTOP tests.
+//! - `POST /clock/set`, `/clock/advance`, `/clock/freeze`, `/clock/resume` — when `--test-clock`
+//!   is enabled.
+
+use crate::store::GuardStore;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::{Query, State};
+use axum::http::{HeaderValue, Response, StatusCode, header};
+use axum::routing::post;
+use azguard_oidc::claims::{EntraClaims, IdentityType, TokenVersion, mint_rs256_jwt};
+use azuniverse_clock::{Clock, TestClock, parse_duration, parse_instant};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+
+const MAX_ADMIN_BODY_BYTES: usize = 32 * 1024;
+const CONTENT_TYPE_JSON: &str = "application/json";
+
+/// Shared state for Azguard admin extension routes.
+#[derive(Clone)]
+pub struct AdminExtState {
+    pub store: GuardStore,
+    pub clock: Arc<dyn Clock>,
+    pub test_clock: Option<Arc<TestClock>>,
+    pub issuer_base_url: String,
+    pub allow_token_mint: bool,
+}
+
+/// Request body for `POST /admin/tokens/mint`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AdminMintRequest {
+    #[serde(default)]
+    pub tenant: Option<String>,
+    pub audience: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub oid: Option<String>,
+    #[serde(default)]
+    pub idtyp: Option<IdentityType>,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub scp: Option<String>,
+    #[serde(default)]
+    pub upn: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<String>,
+    #[serde(default)]
+    pub ttl_secs: Option<i64>,
+    #[serde(default)]
+    pub version: Option<u8>,
+}
+
+/// Response body for `POST /admin/tokens/mint`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminMintResponse {
+    pub access_token: String,
+    pub token_type: String,
+    pub kid: String,
+    pub iss: String,
+    pub aud: String,
+    pub tid: String,
+    pub oid: String,
+    pub exp: i64,
+}
+
+/// Builds Azguard's admin extension router (`/admin/keys/rotate`, `/admin/tokens/mint`, `/clock/*`).
+pub fn admin_ext_router(state: AdminExtState) -> Router {
+    let mut router = Router::new()
+        .route("/admin/keys/rotate", post(rotate_key))
+        .route("/admin/tokens/mint", post(admin_mint_token));
+    if state.test_clock.is_some() {
+        router = router
+            .route("/clock/set", post(clock_set))
+            .route("/clock/advance", post(clock_advance))
+            .route("/clock/freeze", post(clock_freeze))
+            .route("/clock/resume", post(clock_resume));
+    }
+    router.with_state(state)
+}
+
+async fn rotate_key(State(state): State<AdminExtState>) -> Response<Body> {
+    match state.store.rotate_signing_key().await {
+        Ok(new_key) => {
+            let count = state.store.load_keys().await.map_or(1, |k| k.len());
+            json_response(
+                StatusCode::OK,
+                &json!({
+                    "kid": new_key.kid(),
+                    "x5t": new_key.x5t(),
+                    "active_verification_keys": count
+                }),
+            )
+        }
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": err.to_string() }),
+        ),
+    }
+}
+
+async fn admin_mint_token(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
+    if !state.allow_token_mint {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({
+                "error": "forbidden",
+                "error_description": "admin token minting is disabled on non-loopback binds"
+            }),
+        );
+    }
+
+    let Ok(bytes) = to_bytes(body, MAX_ADMIN_BODY_BYTES).await else {
+        return json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({ "error": "request body exceeds 32 KiB limit" }),
+        );
+    };
+    let req: AdminMintRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": format!("invalid mint request JSON: {err}") }),
+            );
+        }
+    };
+    if req.audience.trim().is_empty() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "audience must not be empty" }),
+        );
+    }
+
+    let tenant_selector = req.tenant.as_deref().unwrap_or("common");
+    let tenant = match state.store.resolve_tenant(tenant_selector).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                &json!({ "error": format!("tenant '{tenant_selector}' not found") }),
+            );
+        }
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({ "error": err.to_string() }),
+            );
+        }
+    };
+
+    let version = if req.version == Some(1) {
+        TokenVersion::V1
+    } else {
+        TokenVersion::V2
+    };
+    let base = state.issuer_base_url.trim_end_matches('/');
+    let iss = match version {
+        TokenVersion::V2 => format!("{base}/{}/v2.0", tenant.tenant_id),
+        TokenVersion::V1 => format!("{base}/{}/", tenant.tenant_id),
+    };
+    let now = state.clock.now_millis() / 1000;
+    let ttl = req.ttl_secs.unwrap_or(tenant.access_token_ttl_secs).max(1);
+    let exp = now + ttl;
+    let oid = req.oid.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let caller_id = req.client_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let idtyp = req.idtyp.unwrap_or_else(|| {
+        if req.upn.is_some() || req.scp.is_some() {
+            IdentityType::User
+        } else {
+            IdentityType::App
+        }
+    });
+
+    let claims = EntraClaims {
+        aud: req.audience.clone(),
+        iss: iss.clone(),
+        iat: now,
+        nbf: now,
+        exp,
+        tid: tenant.tenant_id.clone(),
+        oid: oid.clone(),
+        sub: oid.clone(),
+        azp: Some(caller_id.clone()),
+        azpacr: Some("1".to_owned()),
+        appid: Some(caller_id),
+        idtyp: Some(idtyp.as_claim().to_owned()),
+        ver: version.as_claim().to_owned(),
+        roles: req.roles,
+        scp: req.scp,
+        upn: req.upn.clone(),
+        name: req.name,
+        preferred_username: req.upn,
+        email: None,
+        groups: req.groups,
+        uti: Uuid::new_v4().simple().to_string(),
+        rh: "0.AZGUARD".to_owned(),
+    };
+
+    let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": "no active signing key" }),
+        );
+    };
+    let Ok(minted) = mint_rs256_jwt(&signing_key, &claims) else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": "RS256 signing failed" }),
+        );
+    };
+
+    json_response(
+        StatusCode::OK,
+        &AdminMintResponse {
+            access_token: minted.into_string(),
+            token_type: "Bearer".to_owned(),
+            kid: signing_key.kid().to_owned(),
+            iss,
+            aud: req.audience,
+            tid: tenant.tenant_id,
+            oid,
+            exp,
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct ClockSetQuery {
+    to: String,
+}
+
+#[derive(Deserialize)]
+struct ClockAdvanceQuery {
+    by: String,
+}
+
+async fn clock_set(
+    State(state): State<AdminExtState>,
+    Query(q): Query<ClockSetQuery>,
+) -> Response<Body> {
+    let Some(tc) = &state.test_clock else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "test clock is not enabled" }),
+        );
+    };
+    match parse_instant(&q.to) {
+        Ok(instant) => {
+            tc.set(instant);
+            json_response(StatusCode::OK, &json!({ "clock_unix_ms": tc.now_millis() }))
+        }
+        Err(err) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": err.to_string() }),
+        ),
+    }
+}
+
+async fn clock_advance(
+    State(state): State<AdminExtState>,
+    Query(q): Query<ClockAdvanceQuery>,
+) -> Response<Body> {
+    let Some(tc) = &state.test_clock else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "test clock is not enabled" }),
+        );
+    };
+    match parse_duration(&q.by) {
+        Ok(dur) => {
+            tc.advance(dur);
+            json_response(StatusCode::OK, &json!({ "clock_unix_ms": tc.now_millis() }))
+        }
+        Err(err) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": err.to_string() }),
+        ),
+    }
+}
+
+async fn clock_freeze(State(state): State<AdminExtState>) -> Response<Body> {
+    let Some(tc) = &state.test_clock else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "test clock is not enabled" }),
+        );
+    };
+    tc.freeze();
+    json_response(StatusCode::OK, &json!({ "clock_unix_ms": tc.now_millis() }))
+}
+
+async fn clock_resume(State(state): State<AdminExtState>) -> Response<Body> {
+    let Some(tc) = &state.test_clock else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "test clock is not enabled" }),
+        );
+    };
+    tc.resume();
+    json_response(StatusCode::OK, &json!({ "clock_unix_ms": tc.now_millis() }))
+}
+
+fn json_response<T: serde::Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let bytes = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(status)
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(CONTENT_TYPE_JSON),
+        )
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}

@@ -1,0 +1,15 @@
+/target/
+/data/
+/dist/
+/release-bin/
+/coverage.lcov
+/.venv/
+__pycache__/
+*.py[cod]
+/.env
+/.env.*
+!/.env.example
+/azguard.local.toml
+**/__fuzz__/
+/mutants.out/
+node_modules/

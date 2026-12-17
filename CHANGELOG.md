@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes to Azguard are documented in this file.
+
+## [Unreleased]
+
+### Added
+
+- Initial `v0.1.0` workspace (`azguard-oidc` and `azguard`) on `azuniverse-* =0.2.1` (`arty` runtime, SQLite WAL, `TestClock`, `azuniverse-tls`, `azuniverse-faults`, `azuniverse-seed`).
+- Entra v2.0 and v1.0 OpenID discovery, `/common/discovery/instance`, and RS256 JWKS with `{tenantid}` issuer templates and live zero-downtime key rotation (`POST /admin/keys/rotate`).
+- Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence and constant-time `ring` RS256 JWT signing and verification.
+- OAuth 2.0 `client_credentials` (constant-time `client_secret` and RS256 `private_key_jwt` / `client_assertion`), App Service Managed Identity (`GET /metadata/identity/oauth2/token`), loopback-only `POST /admin/tokens/mint`, Entra v1/v2 claim synthesis (`oid`, `tid`, `idtyp`, `azp`/`appid`, `roles`, `scp`, `upn`, `name`, `ver`, `uti`, `rh`), and authentic `AADSTS*` error responses.
+- Idempotent `--seed azguard.toml` topology seeding, `azguard conformance export`, and non-root Azure Linux OCI `Dockerfile`.

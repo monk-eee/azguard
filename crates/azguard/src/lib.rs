@@ -1,0 +1,269 @@
+//! Azguard server runtime, Entra OIDC/OAuth2/MI HTTP server, and CLI entrypoints.
+
+pub mod admin_ext;
+pub mod cli;
+pub mod conformance;
+pub mod faults;
+pub mod http;
+pub mod seed;
+pub mod store;
+pub mod tls;
+
+use crate::admin_ext::{AdminExtState, admin_ext_router};
+use crate::faults::faults_admin_router;
+use crate::http::{HttpState, build_http_router};
+use crate::store::GuardStore;
+use crate::tls::{TlsBundle, TlsListener, prepare_tls};
+use azuniverse_clock::{Clock, SystemClock, TestClock};
+use azuniverse_runtime::{
+    Admin, RuntimeConfig, Shutdown, bind_admin, exec, serve_admin, serve_arty, shutdown_on_signal,
+};
+use azuniverse_store::{DiskLayout, Location};
+use ohno::{AppError, IntoAppError as _};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tracing::info;
+
+/// Default Entra OIDC/OAuth2/MI HTTP(S) port in the Azuniverse `10050` block.
+pub const DEFAULT_PORT: u16 = 10050;
+/// Default Azuniverse admin port in the Azuniverse `10050` block.
+pub const DEFAULT_ADMIN_PORT: u16 = 10051;
+/// Default local Managed Identity secret when `--managed-identity-secret` is omitted.
+pub const DEFAULT_MANAGED_IDENTITY_SECRET: &str = "azguard-local-identity-secret";
+
+/// Server configuration resolved from CLI flags or programmatic callers.
+pub struct ServerOptions {
+    pub runtime: RuntimeConfig,
+    pub port: u16,
+    pub tls: Option<azuniverse_tls::Settings>,
+    pub tls_hosts: Vec<String>,
+    pub managed_identity: bool,
+    pub managed_identity_secret: Option<String>,
+    pub managed_identity_roles: Vec<String>,
+    pub allow_remote_admin_mint: bool,
+    pub shutdown_on_stdin_eof: bool,
+}
+
+/// Running Azguard HTTP(S) and admin listeners.
+pub struct RunningServer {
+    pub http_addr: SocketAddr,
+    pub admin_addr: SocketAddr,
+    pub is_tls: bool,
+    pub base_url: String,
+    pub ca_certificate_pem: Option<String>,
+    pub ca_pem_path: Option<PathBuf>,
+    pub managed_identity_secret: Option<String>,
+    pub store: GuardStore,
+    pub test_clock: Option<Arc<TestClock>>,
+    pub shutdown: Shutdown,
+    http_task: exec::JoinHandle<()>,
+    admin_task: exec::JoinHandle<Result<(), std::io::Error>>,
+    _tls_temp_dir: Option<TempDir>,
+}
+
+impl RunningServer {
+    /// Triggers graceful shutdown and awaits all listener tasks.
+    pub async fn stop(self) {
+        self.shutdown.trigger();
+        let _ = self.http_task.await;
+        let _ = self.admin_task.await;
+    }
+}
+
+/// Starts Azguard's SQLite WAL store, Entra HTTP(S) listener, and Azuniverse admin server on `arty`.
+///
+/// # Errors
+///
+/// Returns [`AppError`] if storage, seeding, TLS preparation, or socket binding fails.
+pub async fn start_server(
+    options: &ServerOptions,
+    clock: Arc<dyn Clock>,
+    test_clock: Option<Arc<TestClock>>,
+) -> Result<RunningServer, AppError> {
+    let location = match &options.runtime.location {
+        Some(dir) => Location::Disk(DiskLayout {
+            directory: dir.clone(),
+            database: "azguard.db".to_owned(),
+            lock: "azguard.lock".to_owned(),
+        }),
+        None => Location::Memory,
+    };
+    let store = GuardStore::open(location, Arc::clone(&clock), exec::spawner())
+        .await
+        .into_app_err("failed to open Azguard SQLite store")?;
+
+    if let Some(seed_path) = &options.runtime.seed {
+        let summary = crate::seed::apply_seed_file(&store, seed_path).await?;
+        info!(
+            tenants = summary.tenants,
+            apps = summary.apps,
+            users = summary.users,
+            assignments = summary.assignments,
+            path = %seed_path.display(),
+            "Applied Azguard seed file"
+        );
+    }
+
+    let tls_bundle: Option<TlsBundle> = match &options.tls {
+        Some(settings) => {
+            let owned = match settings {
+                azuniverse_tls::Settings::Generate => azuniverse_tls::Settings::Generate,
+                azuniverse_tls::Settings::Pem { cert, key } => azuniverse_tls::Settings::Pem {
+                    cert: cert.clone(),
+                    key: key.clone(),
+                },
+                azuniverse_tls::Settings::Pfx { path, password } => azuniverse_tls::Settings::Pfx {
+                    path: path.clone(),
+                    password: password.clone(),
+                },
+            };
+            let now = clock.now();
+            let bind_ip = options.runtime.bind;
+            let data_dir = options.runtime.location.clone();
+            let extra_hosts = options.tls_hosts.clone();
+            let prepared = exec::spawn_blocking(move || {
+                prepare_tls(&owned, data_dir.as_deref(), bind_ip, &extra_hosts, now)
+            })
+            .await
+            .into_app_err("TLS preparation task failed")??;
+            Some(prepared)
+        }
+        None => None,
+    };
+
+    let is_tls = tls_bundle.is_some();
+    let (http_tls, ca_certificate_pem, ca_pem_path, tls_temp_dir) = match tls_bundle {
+        Some(bundle) => (
+            Some(bundle.http_acceptor),
+            bundle.ca_certificate_pem,
+            bundle.ca_pem_path,
+            bundle._temp_dir,
+        ),
+        None => (None, None, None, None),
+    };
+
+    let http_bind = SocketAddr::new(options.runtime.bind, options.port);
+    let http_listener = TcpListener::bind(http_bind)
+        .await
+        .into_app_err("failed to bind Azguard Entra listener")?;
+    let http_addr = http_listener
+        .local_addr()
+        .into_app_err("failed to inspect Azguard listener address")?;
+
+    let scheme = if is_tls { "https" } else { "http" };
+    let base_url = format!("{scheme}://{http_addr}");
+
+    let faults = options.runtime.fault_injection.then(|| {
+        Arc::new(azuniverse_faults::Faults::new(
+            options.runtime.fault_seed.unwrap_or(0),
+        ))
+    });
+
+    let mi_secret = options.managed_identity.then(|| {
+        options
+            .managed_identity_secret
+            .clone()
+            .unwrap_or_else(|| DEFAULT_MANAGED_IDENTITY_SECRET.to_owned())
+    });
+
+    let http_router = build_http_router(HttpState {
+        store: store.clone(),
+        clock: Arc::clone(&clock),
+        default_base_url: base_url.clone(),
+        managed_identity_secret: mi_secret.clone(),
+        managed_identity_roles: options.managed_identity_roles.clone(),
+        faults: faults.clone(),
+    });
+
+    let shutdown = Shutdown::new();
+
+    // Serve Entra OIDC/OAuth2/MI router directly on `arty` via `serve_arty`.
+    let http_shutdown = shutdown.clone();
+    let http_task = match http_tls {
+        Some(acceptor) => exec::spawn(serve_arty(
+            TlsListener::new(http_listener, acceptor),
+            http_router,
+            http_shutdown,
+        )),
+        None => exec::spawn(serve_arty(http_listener, http_router, http_shutdown)),
+    };
+
+    // Bind and serve the Azuniverse admin server on port 10051.
+    let admin_listener = bind_admin(options.runtime.admin_addr)
+        .await
+        .into_app_err("failed to bind Azguard admin listener")?;
+    let admin_addr = admin_listener
+        .local_addr()
+        .into_app_err("failed to inspect Azguard admin address")?;
+
+    let mut admin = Admin::new("azguard", env!("CARGO_PKG_VERSION"))
+        .with_clock(Arc::clone(&clock))
+        .with_routes(admin_ext_router(AdminExtState {
+            store: store.clone(),
+            clock: Arc::clone(&clock),
+            test_clock: test_clock.clone(),
+            issuer_base_url: base_url.clone(),
+            allow_token_mint: options.runtime.bind.is_loopback() || options.allow_remote_admin_mint,
+        }));
+    if let Some(f) = faults {
+        admin = admin.with_routes(faults_admin_router(f));
+    }
+    let readiness = admin.readiness();
+    readiness.set_ready(true);
+
+    let admin_shutdown = shutdown.clone();
+    let admin_task =
+        exec::spawn(async move { serve_admin(admin_listener, admin, admin_shutdown).await });
+
+    Ok(RunningServer {
+        http_addr,
+        admin_addr,
+        is_tls,
+        base_url,
+        ca_certificate_pem,
+        ca_pem_path,
+        managed_identity_secret: mi_secret,
+        store,
+        test_clock,
+        shutdown,
+        http_task,
+        admin_task,
+        _tls_temp_dir: tls_temp_dir,
+    })
+}
+
+/// Runs `azguard serve` until SIGINT/SIGTERM (or stdin EOF when `--shutdown-on-stdin-eof` is set).
+///
+/// # Errors
+///
+/// Returns [`AppError`] on startup failure.
+pub async fn run_serve(options: ServerOptions) -> Result<(), AppError> {
+    let shutdown_on_stdin_eof = options.shutdown_on_stdin_eof;
+    let (clock, test_clock): (Arc<dyn Clock>, Option<Arc<TestClock>>) =
+        match options.runtime.test_clock.to_clock() {
+            Some(tc) => {
+                let tc = Arc::new(tc);
+                let dyn_clock: Arc<dyn Clock> = tc.clone();
+                (dyn_clock, Some(tc))
+            }
+            None => (Arc::new(SystemClock), None),
+        };
+
+    let running = start_server(&options, clock, test_clock).await?;
+    info!(
+        entra_url = %running.base_url,
+        admin_url = %format!("http://{}", running.admin_addr),
+        tls = running.is_tls,
+        "Azguard listening"
+    );
+    if let Some(ca_path) = &running.ca_pem_path {
+        info!(ca_pem = %ca_path.display(), "Exported local development CA certificate");
+    }
+
+    let _ = shutdown_on_signal(running.shutdown.clone(), shutdown_on_stdin_eof).await;
+    running.stop().await;
+    Ok(())
+}

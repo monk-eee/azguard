@@ -1,0 +1,62 @@
+{
+  "schema_version": "1",
+  "product": "Azguard",
+  "service": "Microsoft Entra ID Authentication",
+  "note": "Initial v0.1.0 conformance manifest covering OIDC discovery, RS256 JWKS, client_credentials, and App Service Managed Identity.",
+  "operations": [
+    {
+      "plane": "oidc-discovery",
+      "operation": "GET /{tenant}/v2.0/.well-known/openid-configuration",
+      "state": "compatible",
+      "evidence": ["mise-2.7.0-spike", "integration:oidc_discovery_and_jwks"]
+    },
+    {
+      "plane": "oidc-discovery",
+      "operation": "GET /{tenant}/.well-known/openid-configuration",
+      "state": "compatible",
+      "evidence": ["integration:oidc_discovery_and_jwks"]
+    },
+    {
+      "plane": "oidc-discovery",
+      "operation": "GET /{tenant}/discovery/v2.0/keys",
+      "state": "compatible",
+      "evidence": ["mise-2.7.0-spike", "integration:key_rotation_zero_downtime"]
+    },
+    {
+      "plane": "oidc-discovery",
+      "operation": "GET /common/discovery/instance",
+      "state": "compatible",
+      "evidence": ["integration:oidc_discovery_and_jwks"]
+    },
+    {
+      "plane": "oauth2-token",
+      "operation": "POST /{tenant}/oauth2/v2.0/token (client_credentials + client_secret)",
+      "state": "compatible",
+      "evidence": ["integration:client_credentials_and_clock_expiry"]
+    },
+    {
+      "plane": "oauth2-token",
+      "operation": "POST /{tenant}/oauth2/v2.0/token (client_credentials + private_key_jwt)",
+      "state": "compatible",
+      "evidence": ["integration:client_credentials_and_clock_expiry"]
+    },
+    {
+      "plane": "managed-identity",
+      "operation": "GET /metadata/identity/oauth2/token (api-version=2019-08-01)",
+      "state": "compatible",
+      "evidence": ["integration:managed_identity_endpoint"]
+    },
+    {
+      "plane": "admin-testing",
+      "operation": "POST /admin/keys/rotate",
+      "state": "compatible",
+      "evidence": ["integration:key_rotation_zero_downtime"]
+    },
+    {
+      "plane": "admin-testing",
+      "operation": "POST /admin/tokens/mint",
+      "state": "compatible",
+      "evidence": ["integration:admin_mint_app_and_user_tokens"]
+    }
+  ]
+}
