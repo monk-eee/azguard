@@ -100,6 +100,85 @@ pub struct EntraClaims {
     pub rh: String,
 }
 
+/// OIDC ID token payload (`openid` scope) emitted alongside access tokens in interactive flows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IdTokenClaims {
+    pub aud: String,
+    pub iss: String,
+    pub iat: i64,
+    pub nbf: i64,
+    pub exp: i64,
+    pub tid: String,
+    pub oid: String,
+    pub sub: String,
+    pub ver: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    pub uti: String,
+    pub rh: String,
+}
+
+/// Computes the OIDC Core §3.3.2.11 `at_hash` for `RS256` (base64url of left-most 128 bits of SHA-256).
+#[must_use]
+pub fn compute_at_hash(access_token: &str) -> String {
+    let hash = digest::digest(&digest::SHA256, access_token.as_bytes());
+    URL_SAFE_NO_PAD.encode(&hash.as_ref()[..16])
+}
+
+/// Mints a signed `RS256` OIDC ID token using `key`.
+///
+/// # Errors
+///
+/// Returns [`OidcError`] if JSON serialization or `ring` RS256 signing fails.
+pub fn mint_rs256_id_token(
+    key: &RsaSigningKey,
+    claims: &IdTokenClaims,
+) -> Result<MintedJwt, OidcError> {
+    let header = JwtHeader {
+        alg: "RS256".to_owned(),
+        typ: "JWT".to_owned(),
+        kid: key.kid().to_owned(),
+        x5t: Some(key.x5t().to_owned()),
+    };
+    let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header)?);
+    let claims_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let sig = key.sign_rs256(signing_input.as_bytes())?;
+    let token = format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig));
+    let digest = digest::digest(&digest::SHA256, token.as_bytes());
+    let mut sha256 = String::from("sha256:");
+    for b in &digest.as_ref()[..8] {
+        use fmt::Write as _;
+        let _ = write!(&mut sha256, "{b:02x}");
+    }
+    let audit = TokenAudit {
+        sha256,
+        kid: key.kid().to_owned(),
+        iss: claims.iss.clone(),
+        aud: claims.aud.clone(),
+        tid: claims.tid.clone(),
+        oid: claims.oid.clone(),
+        azp: None,
+        idtyp: Some(IdentityType::User.as_claim().to_owned()),
+        exp: claims.exp,
+        nbf: claims.nbf,
+        roles: claims.roles.clone(),
+    };
+    Ok(MintedJwt { token, audit })
+}
+
 /// Safe non-secret audit record for logging or telemetry (never contains raw JWT segments).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TokenAudit {

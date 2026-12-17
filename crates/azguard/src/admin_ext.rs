@@ -72,11 +72,14 @@ pub struct AdminMintResponse {
     pub exp: i64,
 }
 
-/// Builds Azguard's admin extension router (`/admin/keys/rotate`, `/admin/tokens/mint`, `/clock/*`).
+/// Builds Azguard's admin extension router (`/admin/keys/rotate`, `/admin/tokens/mint`,
+/// `/admin/device/approve`, `/admin/device/deny`, `/clock/*`).
 pub fn admin_ext_router(state: AdminExtState) -> Router {
     let mut router = Router::new()
         .route("/admin/keys/rotate", post(rotate_key))
-        .route("/admin/tokens/mint", post(admin_mint_token));
+        .route("/admin/tokens/mint", post(admin_mint_token))
+        .route("/admin/device/approve", post(admin_device_approve))
+        .route("/admin/device/deny", post(admin_device_deny));
     if state.test_clock.is_some() {
         router = router
             .route("/clock/set", post(clock_set))
@@ -85,6 +88,97 @@ pub fn admin_ext_router(state: AdminExtState) -> Router {
             .route("/clock/resume", post(clock_resume));
     }
     router.with_state(state)
+}
+
+#[derive(Deserialize)]
+struct AdminDeviceApproveRequest {
+    user_code: String,
+    #[serde(default)]
+    tenant: Option<String>,
+    user: String,
+}
+
+#[derive(Deserialize)]
+struct AdminDeviceDenyRequest {
+    user_code: String,
+}
+
+async fn admin_device_approve(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
+    let Ok(bytes) = to_bytes(body, MAX_ADMIN_BODY_BYTES).await else {
+        return json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({ "error": "request body exceeds 32 KiB limit" }),
+        );
+    };
+    let req: AdminDeviceApproveRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": format!("invalid request JSON: {err}") }),
+            );
+        }
+    };
+    let tenant_sel = req.tenant.as_deref().unwrap_or("common");
+    let Ok(Some(tenant)) = state.store.resolve_tenant(tenant_sel).await else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "error": format!("tenant '{tenant_sel}' not found") }),
+        );
+    };
+    let Ok(Some(user)) = state.store.find_user(&tenant.tenant_id, &req.user).await else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "error": format!("user '{}' not found", req.user) }),
+        );
+    };
+    match state
+        .store
+        .resolve_device_code(&req.user_code, Some(&user.oid))
+        .await
+    {
+        Ok(true) => json_response(
+            StatusCode::OK,
+            &json!({ "approved": true, "user_oid": user.oid }),
+        ),
+        Ok(false) => json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "error": "pending device code not found or expired" }),
+        ),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": err.to_string() }),
+        ),
+    }
+}
+
+async fn admin_device_deny(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
+    let Ok(bytes) = to_bytes(body, MAX_ADMIN_BODY_BYTES).await else {
+        return json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({ "error": "request body exceeds 32 KiB limit" }),
+        );
+    };
+    let req: AdminDeviceDenyRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": format!("invalid request JSON: {err}") }),
+            );
+        }
+    };
+    match state.store.resolve_device_code(&req.user_code, None).await {
+        Ok(true) => json_response(StatusCode::OK, &json!({ "denied": true })),
+        Ok(false) => json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "error": "pending device code not found or expired" }),
+        ),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": err.to_string() }),
+        ),
+    }
 }
 
 async fn rotate_key(State(state): State<AdminExtState>) -> Response<Body> {

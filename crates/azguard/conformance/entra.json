@@ -57,6 +57,36 @@
       "operation": "POST /admin/tokens/mint",
       "state": "compatible",
       "evidence": ["integration:admin_mint_app_and_user_tokens"]
+    },
+    {
+      "plane": "interactive-auth",
+      "operation": "GET/POST /{tenant}/oauth2/v2.0/authorize (PKCE S256 + persona picker + prompt=none)",
+      "state": "compatible",
+      "evidence": ["integration:auth_code_pkce_id_token_and_refresh_rotation"]
+    },
+    {
+      "plane": "oauth2-token",
+      "operation": "POST /{tenant}/oauth2/v2.0/token (authorization_code + PKCE S256 + id_token)",
+      "state": "compatible",
+      "evidence": ["integration:auth_code_pkce_id_token_and_refresh_rotation"]
+    },
+    {
+      "plane": "oauth2-token",
+      "operation": "POST /{tenant}/oauth2/v2.0/token (refresh_token rotation + replay family revocation)",
+      "state": "compatible",
+      "evidence": ["integration:auth_code_pkce_id_token_and_refresh_rotation"]
+    },
+    {
+      "plane": "device-code",
+      "operation": "POST /{tenant}/oauth2/v2.0/devicecode + device_code grant + /device + /admin/device/approve",
+      "state": "compatible",
+      "evidence": ["integration:device_code_flow_and_logout"]
+    },
+    {
+      "plane": "interactive-auth",
+      "operation": "GET /{tenant}/oauth2/v2.0/logout",
+      "state": "compatible",
+      "evidence": ["integration:device_code_flow_and_logout"]
     }
   ]
 }
