@@ -1,6 +1,13 @@
 //! Entra ID OIDC discovery, RS256 JWKS, OAuth 2.0 token, and App Service Managed Identity HTTP router.
 
 use crate::faults::maybe_inject_http_fault;
+use crate::http_grants::{
+    device_code_post, handle_authorization_code_grant, handle_device_code_grant,
+    handle_refresh_token_grant,
+};
+use crate::login_ui::{
+    authorize_get, authorize_post, device_page_get, device_page_post, logout_get,
+};
 use crate::store::{ApplicationRecord, GuardStore, TenantRecord};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -11,9 +18,9 @@ use azguard_oidc::claims::{EntraClaims, IdentityType, TokenVersion, mint_rs256_j
 use azguard_oidc::discovery::{InstanceDiscoveryResponse, OpenIdConfiguration};
 use azguard_oidc::keys::JwksDocument;
 use azguard_oidc::oauth::{
-    JWT_BEARER_CLIENT_ASSERTION_TYPE, MANAGED_IDENTITY_API_VERSION, MANAGED_IDENTITY_PATH,
-    ManagedIdentityResponse, OAuthErrorBody, TokenResponse, constant_time_eq,
-    extract_resource_from_scope,
+    DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE, MANAGED_IDENTITY_API_VERSION,
+    MANAGED_IDENTITY_PATH, ManagedIdentityResponse, OAuthErrorBody, TokenResponse,
+    constant_time_eq, extract_resource_from_scope,
 };
 use azuniverse_clock::Clock;
 use azuniverse_faults::Faults;
@@ -52,13 +59,26 @@ pub fn build_http_router(state: HttpState) -> Router {
         )
         .route("/{tenant}/discovery/v2.0/keys", get(jwks_v2))
         .route("/{tenant}/discovery/keys", get(jwks_v1))
+        .route(
+            "/{tenant}/oauth2/v2.0/authorize",
+            get(authorize_get).post(authorize_post),
+        )
+        .route(
+            "/{tenant}/oauth2/authorize",
+            get(authorize_get).post(authorize_post),
+        )
         .route("/{tenant}/oauth2/v2.0/token", post(token_v2))
         .route("/{tenant}/oauth2/token", post(token_v1))
+        .route("/{tenant}/oauth2/v2.0/devicecode", post(device_code_post))
+        .route("/{tenant}/oauth2/devicecode", post(device_code_post))
+        .route("/{tenant}/oauth2/v2.0/logout", get(logout_get))
+        .route("/{tenant}/oauth2/logout", get(logout_get))
+        .route("/device", get(device_page_get).post(device_page_post))
         .route(MANAGED_IDENTITY_PATH, get(managed_identity_token))
         .with_state(state)
 }
 
-fn resolve_base_url(state: &HttpState, headers: &HeaderMap) -> String {
+pub(crate) fn resolve_base_url(state: &HttpState, headers: &HeaderMap) -> String {
     let scheme = if state.default_base_url.starts_with("https://") {
         "https"
     } else {
@@ -74,11 +94,11 @@ fn resolve_base_url(state: &HttpState, headers: &HeaderMap) -> String {
     state.default_base_url.clone()
 }
 
-fn now_iso(clock: &dyn Clock) -> String {
+pub(crate) fn now_iso(clock: &dyn Clock) -> String {
     format!("{}Z", clock.now_millis() / 1000)
 }
 
-fn now_secs(clock: &dyn Clock) -> i64 {
+pub(crate) fn now_secs(clock: &dyn Clock) -> i64 {
     clock.now_millis() / 1000
 }
 
@@ -262,14 +282,40 @@ async fn handle_token(
             &OAuthErrorBody::missing_parameter("grant_type", now_iso(state.clock.as_ref())),
         );
     };
-    if grant_type != "client_credentials" {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::unsupported_grant_type(grant_type, now_iso(state.clock.as_ref())),
-        );
-    }
-
     let (basic_id, basic_secret) = extract_basic_auth(&headers);
+    match grant_type {
+        "client_credentials" => {}
+        "authorization_code" => {
+            return handle_authorization_code_grant(
+                &state,
+                &tenant,
+                &headers,
+                &form,
+                basic_id.as_deref(),
+                basic_secret.as_deref(),
+            )
+            .await;
+        }
+        "refresh_token" => {
+            return handle_refresh_token_grant(
+                &state,
+                &tenant,
+                &headers,
+                &form,
+                basic_id.as_deref(),
+            )
+            .await;
+        }
+        DEVICE_CODE_GRANT_TYPE => {
+            return handle_device_code_grant(&state, &tenant, &headers, &form).await;
+        }
+        other => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &OAuthErrorBody::unsupported_grant_type(other, now_iso(state.clock.as_ref())),
+            );
+        }
+    }
     let client_id = form
         .get("client_id")
         .map(String::as_str)
@@ -424,6 +470,9 @@ async fn handle_token(
             expires_in: tenant.access_token_ttl_secs,
             ext_expires_in: tenant.access_token_ttl_secs,
             access_token: minted.into_string(),
+            scope: None,
+            id_token: None,
+            refresh_token: None,
         },
     )
 }
@@ -709,7 +758,7 @@ fn extract_basic_auth(headers: &HeaderMap) -> (Option<String>, Option<String>) {
     (Some(percent_decode(id)), Some(percent_decode(secret)))
 }
 
-fn parse_form_urlencoded(bytes: &[u8]) -> HashMap<String, String> {
+pub(crate) fn parse_form_urlencoded(bytes: &[u8]) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(text) = std::str::from_utf8(bytes) else {
         return map;
@@ -761,7 +810,10 @@ const fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn json_response<T: serde::Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+pub(crate) fn json_response<T: serde::Serialize>(
+    status: StatusCode,
+    payload: &T,
+) -> Response<Body> {
     let bytes = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
     Response::builder()
         .status(status)
@@ -774,7 +826,7 @@ fn json_response<T: serde::Serialize>(status: StatusCode, payload: &T) -> Respon
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
-fn internal_error() -> Response<Body> {
+pub(crate) fn internal_error() -> Response<Body> {
     json_response(
         StatusCode::INTERNAL_SERVER_ERROR,
         &serde_json::json!({

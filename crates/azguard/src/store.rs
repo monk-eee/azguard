@@ -70,7 +70,53 @@ CREATE TABLE role_assignments (
 );
 ";
 
-const MIGRATIONS: &[Migration] = &[Migration::sql(1, MIGRATION_V1)];
+const MIGRATION_V2: &str = r"
+ALTER TABLE applications ADD COLUMN redirect_uris_json TEXT NOT NULL DEFAULT '[]';
+
+CREATE TABLE auth_codes (
+    code_hash             TEXT PRIMARY KEY,
+    tenant_id             TEXT NOT NULL,
+    client_id             TEXT NOT NULL,
+    user_oid              TEXT NOT NULL,
+    redirect_uri          TEXT NOT NULL,
+    scope                 TEXT NOT NULL,
+    nonce                 TEXT,
+    code_challenge        TEXT,
+    code_challenge_method TEXT,
+    expires_at_secs       INTEGER NOT NULL,
+    consumed_at_secs      INTEGER
+);
+
+CREATE TABLE refresh_tokens (
+    token_hash      TEXT PRIMARY KEY,
+    family_id       TEXT NOT NULL,
+    tenant_id       TEXT NOT NULL,
+    client_id       TEXT NOT NULL,
+    user_oid        TEXT NOT NULL,
+    scope           TEXT NOT NULL,
+    issued_at_secs  INTEGER NOT NULL,
+    expires_at_secs INTEGER NOT NULL,
+    revoked_at_secs INTEGER
+);
+
+CREATE INDEX idx_refresh_tokens_family ON refresh_tokens (family_id);
+
+CREATE TABLE device_codes (
+    device_code_hash TEXT PRIMARY KEY,
+    user_code        TEXT NOT NULL UNIQUE,
+    tenant_id        TEXT NOT NULL,
+    client_id        TEXT NOT NULL,
+    scope            TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    user_oid         TEXT,
+    expires_at_secs  INTEGER NOT NULL
+);
+";
+
+const MIGRATIONS: &[Migration] = &[
+    Migration::sql(1, MIGRATION_V1),
+    Migration::sql(2, MIGRATION_V2),
+];
 
 /// SQLite schema definition for Azguard (`azguard doctor` and `GuardStore::open`).
 pub const GUARD_SCHEMA: Schema = Schema {
@@ -97,6 +143,7 @@ pub struct ApplicationRecord {
     pub object_id: String,
     pub display_name: String,
     pub identifier_uris: Vec<String>,
+    pub redirect_uris: Vec<String>,
     pub access_token_version: TokenVersion,
     pub client_secret: Option<String>,
     pub managed_identity: bool,
@@ -158,8 +205,8 @@ pub struct KeyRingEntry {
 /// Handle to Azguard's SQLite WAL store backed by `azuniverse-store`.
 #[derive(Clone)]
 pub struct GuardStore {
-    store: Store,
-    clock: Arc<dyn Clock>,
+    pub(crate) store: Store,
+    pub(crate) clock: Arc<dyn Clock>,
 }
 
 impl GuardStore {
@@ -422,6 +469,8 @@ impl GuardStore {
     pub async fn upsert_application(&self, app: &ApplicationRecord) -> Result<(), StoreError> {
         let a = app.clone();
         let uris_json = serde_json::to_string(&a.identifier_uris).unwrap_or_else(|_| "[]".into());
+        let redirects_json =
+            serde_json::to_string(&a.redirect_uris).unwrap_or_else(|_| "[]".into());
         let roles_json = serde_json::to_string(&a.app_roles).unwrap_or_else(|_| "[]".into());
         let scopes_json = serde_json::to_string(&a.scopes).unwrap_or_else(|_| "[]".into());
         let ver: i64 = match a.access_token_version {
@@ -434,8 +483,9 @@ impl GuardStore {
                 tx.execute(
                     "INSERT INTO applications (
                         tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                        access_token_version, client_secret, managed_identity, app_roles_json, scopes_json
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                        access_token_version, client_secret, managed_identity, app_roles_json,
+                        scopes_json, redirect_uris_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                      ON CONFLICT(tenant_id, client_id) DO UPDATE SET
                         object_id = excluded.object_id,
                         display_name = excluded.display_name,
@@ -444,7 +494,8 @@ impl GuardStore {
                         client_secret = excluded.client_secret,
                         managed_identity = excluded.managed_identity,
                         app_roles_json = excluded.app_roles_json,
-                        scopes_json = excluded.scopes_json",
+                        scopes_json = excluded.scopes_json,
+                        redirect_uris_json = excluded.redirect_uris_json",
                     params![
                         a.tenant_id,
                         a.client_id,
@@ -456,6 +507,7 @@ impl GuardStore {
                         mi,
                         roles_json,
                         scopes_json,
+                        redirects_json,
                     ],
                 )?;
                 Ok(())
@@ -502,7 +554,8 @@ impl GuardStore {
             .read(move |tx| -> Result<Vec<ApplicationRecord>, StoreError> {
                 let mut stmt = tx.prepare(
                     "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                            access_token_version, client_secret, managed_identity, app_roles_json, scopes_json
+                            access_token_version, client_secret, managed_identity, app_roles_json,
+                            scopes_json, redirect_uris_json
                      FROM applications WHERE tenant_id = ?1 ORDER BY rowid ASC",
                 )?;
                 let mapped = stmt.query_map(params![tid], map_app_row)?;
@@ -532,7 +585,8 @@ impl GuardStore {
                     Some(id) => tx
                         .query_row(
                             "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                                    access_token_version, client_secret, managed_identity, app_roles_json, scopes_json
+                                    access_token_version, client_secret, managed_identity, app_roles_json,
+                                    scopes_json, redirect_uris_json
                              FROM applications
                              WHERE managed_identity = 1 AND (lower(client_id) = lower(?1) OR lower(object_id) = lower(?1))
                              LIMIT 1",
@@ -543,7 +597,8 @@ impl GuardStore {
                     None => tx
                         .query_row(
                             "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                                    access_token_version, client_secret, managed_identity, app_roles_json, scopes_json
+                                    access_token_version, client_secret, managed_identity, app_roles_json,
+                                    scopes_json, redirect_uris_json
                              FROM applications WHERE managed_identity = 1 ORDER BY rowid ASC LIMIT 1",
                             [],
                             map_app_row,
@@ -697,12 +752,14 @@ fn map_app_row(
     let mi: i64 = row.get(7)?;
     let roles_json: String = row.get(8)?;
     let scopes_json: String = row.get(9)?;
+    let redirects_json: String = row.get(10)?;
     Ok(ApplicationRecord {
         tenant_id: row.get(0)?,
         client_id: row.get(1)?,
         object_id: row.get(2)?,
         display_name: row.get(3)?,
         identifier_uris: serde_json::from_str(&uris_json).unwrap_or_default(),
+        redirect_uris: serde_json::from_str(&redirects_json).unwrap_or_default(),
         access_token_version: if ver == 1 {
             TokenVersion::V1
         } else {

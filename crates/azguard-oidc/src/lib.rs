@@ -14,8 +14,14 @@ pub mod error;
 pub mod keys;
 pub mod oauth;
 
-pub use claims::{EntraClaims, IdentityType, JwtHeader, MintedJwt, TokenAudit, TokenVersion};
+pub use claims::{
+    EntraClaims, IdTokenClaims, IdentityType, JwtHeader, MintedJwt, TokenAudit, TokenVersion,
+    compute_at_hash, mint_rs256_id_token, mint_rs256_jwt, verify_rs256_jwt,
+};
 pub use discovery::{InstanceDiscoveryResponse, OpenIdConfiguration};
 pub use error::OidcError;
 pub use keys::{JwksDocument, RsaJwk, RsaSigningKey};
-pub use oauth::{ManagedIdentityResponse, OAuthErrorBody, TokenResponse, constant_time_eq};
+pub use oauth::{
+    DEVICE_CODE_GRANT_TYPE, DeviceAuthorizationResponse, ManagedIdentityResponse, OAuthErrorBody,
+    TokenResponse, constant_time_eq, sha256_hex, verify_pkce_s256,
+};

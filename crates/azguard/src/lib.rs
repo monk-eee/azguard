@@ -5,8 +5,11 @@ pub mod cli;
 pub mod conformance;
 pub mod faults;
 pub mod http;
+pub mod http_grants;
+pub mod login_ui;
 pub mod seed;
 pub mod store;
+pub mod store_grants;
 pub mod tls;
 
 use crate::admin_ext::{AdminExtState, admin_ext_router};

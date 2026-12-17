@@ -47,6 +47,8 @@ pub struct AppSeed {
     pub display_name: String,
     #[serde(default)]
     pub identifier_uris: Vec<String>,
+    #[serde(default)]
+    pub redirect_uris: Vec<String>,
     pub access_token_version: Option<u8>,
     pub client_secret: Option<String>,
     #[serde(default)]
@@ -182,6 +184,7 @@ pub async fn apply_seed_document(
                 object_id,
                 display_name: a.display_name.clone(),
                 identifier_uris: a.identifier_uris.clone(),
+                redirect_uris: a.redirect_uris.clone(),
                 access_token_version: version,
                 client_secret: a.client_secret.clone(),
                 managed_identity: a.managed_identity,

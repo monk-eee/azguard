@@ -1,6 +1,9 @@
 //! Entra OAuth 2.0 responses, App Service Managed Identity payloads, and `AADSTS*` errors.
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::digest;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use uuid::Uuid;
 
 /// App Service Managed Identity API version accepted by Azure SDKs (`DefaultAzureCredential`).
@@ -10,6 +13,8 @@ pub const MANAGED_IDENTITY_PATH: &str = "/metadata/identity/oauth2/token";
 /// Standard client-assertion type for `private_key_jwt` / federated workload identity.
 pub const JWT_BEARER_CLIENT_ASSERTION_TYPE: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+/// RFC 8628 Device Authorization grant type.
+pub const DEVICE_CODE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 /// Standard Entra OAuth 2.0 token response (`POST /{tenant}/oauth2/v2.0/token`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,6 +23,23 @@ pub struct TokenResponse {
     pub expires_in: i64,
     pub ext_expires_in: i64,
     pub access_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+}
+
+/// Entra Device Code authorization response (`POST /{tenant}/oauth2/v2.0/devicecode`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceAuthorizationResponse {
+    pub user_code: String,
+    pub device_code: String,
+    pub verification_uri: String,
+    pub expires_in: i64,
+    pub interval: i64,
+    pub message: String,
 }
 
 /// App Service Managed Identity response (`GET /metadata/identity/oauth2/token`).
@@ -128,6 +150,40 @@ impl OAuthErrorBody {
             timestamp,
         )
     }
+
+    /// `AADSTS70000`: Invalid, expired, or replayed authorization code or refresh token.
+    #[must_use]
+    pub fn invalid_grant(detail: &str, timestamp: String) -> Self {
+        Self::aadsts("invalid_grant", 70_000, detail, timestamp)
+    }
+
+    /// `AADSTS70016`: Device code authorization pending user interaction.
+    #[must_use]
+    pub fn authorization_pending(timestamp: String) -> Self {
+        Self::aadsts(
+            "authorization_pending",
+            70_016,
+            "OAuth 2.0 device flow error. Authorization is pending. Continue polling.",
+            timestamp,
+        )
+    }
+
+    /// `AADSTS70019`: Device code expired before approval.
+    #[must_use]
+    pub fn expired_token(timestamp: String) -> Self {
+        Self::aadsts(
+            "expired_token",
+            70_019,
+            "Verification code expired.",
+            timestamp,
+        )
+    }
+
+    /// `AADSTS65004`: User declined consent or denied device-code sign-in.
+    #[must_use]
+    pub fn access_denied(detail: &str, timestamp: String) -> Self {
+        Self::aadsts("access_denied", 65_004, detail, timestamp)
+    }
 }
 
 /// Constant-time byte comparison for client secrets and managed-identity headers.
@@ -135,6 +191,32 @@ impl OAuthErrorBody {
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     use subtle::ConstantTimeEq as _;
     bool::from(a.ct_eq(b))
+}
+
+/// Lowercase hexadecimal SHA-256 hash used to persist opaque grant secrets without plaintext.
+#[must_use]
+pub fn sha256_hex(input: &str) -> String {
+    let hash = digest::digest(&digest::SHA256, input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in hash.as_ref() {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Validates an RFC 7636 PKCE `S256` `code_verifier` against `code_challenge`.
+#[must_use]
+pub fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
+    let valid_len = (43..=128).contains(&verifier.len());
+    let valid_chars = verifier
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
+    if !valid_len || !valid_chars || challenge.is_empty() {
+        return false;
+    }
+    let hash = digest::digest(&digest::SHA256, verifier.as_bytes());
+    let computed = URL_SAFE_NO_PAD.encode(hash.as_ref());
+    constant_time_eq(computed.as_bytes(), challenge.as_bytes())
 }
 
 /// Extracts the target resource identifier from a v2 `scope` string (`<resource>/.default`).
@@ -175,5 +257,18 @@ mod tests {
         assert_eq!(err.error, "invalid_client");
         assert_eq!(err.error_codes, vec![7_000_215]);
         assert!(err.error_description.starts_with("AADSTS7000215:"));
+    }
+
+    #[test]
+    fn verifies_pkce_s256_and_hashes_grants() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert!(verify_pkce_s256(verifier, challenge));
+        assert!(!verify_pkce_s256(
+            "wrong-verifier-with-enough-length-0123456789012",
+            challenge
+        ));
+        assert!(!verify_pkce_s256("too-short", challenge));
+        assert_eq!(sha256_hex("abc").len(), 64);
     }
 }
