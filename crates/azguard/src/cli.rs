@@ -34,8 +34,8 @@ struct Cli {
 enum Command {
     /// Run the Azguard Entra OIDC/OAuth2/MI and admin servers.
     Serve(Box<ServeCmd>),
-    /// Check the status of a running Azguard instance via its admin port.
-    Status,
+    /// Check the status or readiness of a running Azguard instance via its admin port.
+    Status(StatusCmd),
     /// Inspect the local data directory and SQLite schema version.
     Doctor,
     /// Remove the Azguard SQLite database files under `--location` (requires `--yes`).
@@ -47,6 +47,13 @@ enum Command {
         #[command(subcommand)]
         command: ConformanceCommand,
     },
+}
+
+#[derive(Args, Debug)]
+struct StatusCmd {
+    /// Query `/readyz` instead of `/status` and exit non-zero unless ready (for container HEALTHCHECK).
+    #[arg(long)]
+    ready: bool,
 }
 
 #[derive(Args, Debug)]
@@ -74,6 +81,9 @@ struct ServeCmd {
     /// Entra OIDC/OAuth2/MI listener port (0 picks an ephemeral port; use 443 in HTTPS containers).
     #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
+    /// Optional public issuer base URL (e.g. `http://azguard:10050` inside containers).
+    #[arg(long, value_name = "URL")]
+    public_url: Option<String>,
     /// Generate a local development CA and server certificate via `azuniverse-tls`.
     #[arg(long)]
     tls_generate: bool,
@@ -162,6 +172,7 @@ fn run() -> Result<(), AppError> {
             let options = ServerOptions {
                 runtime,
                 port: cmd.port,
+                public_url: cmd.public_url,
                 tls,
                 tls_hosts: cmd.tls_hosts,
                 managed_identity: !cmd.no_managed_identity,
@@ -173,10 +184,18 @@ fn run() -> Result<(), AppError> {
             };
             block_on_with(&boot, move |_| async move { run_serve(options).await })?
         }
-        Command::Status => {
+        Command::Status(cmd) => {
             let url = format!("http://{}", runtime.admin_addr);
+            let path = if cmd.ready { "/readyz" } else { "/status" };
             let resp =
-                admin_get(&url, "/status").into_app_err("failed to query Azguard admin /status")?;
+                admin_get(&url, path).into_app_err("failed to query Azguard admin server")?;
+            if resp.status != 200 {
+                return Err(ohno::app_err!(
+                    "Azguard {path} returned HTTP {}: {}",
+                    resp.status,
+                    resp.body
+                ));
+            }
             println!("{}", resp.body);
             Ok(())
         }

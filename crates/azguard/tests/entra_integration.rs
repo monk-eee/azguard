@@ -85,6 +85,7 @@ async fn start_test_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) 
     let opts = ServerOptions {
         runtime,
         port: 0,
+        public_url: None,
         tls: None,
         tls_hosts: Vec::new(),
         managed_identity: true,

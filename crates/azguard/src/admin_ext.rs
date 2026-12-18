@@ -10,7 +10,7 @@ use crate::store_enterprise::RevocationSubject;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
-use axum::http::{HeaderValue, Response, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use axum::routing::{get, post};
 use azguard_oidc::claims::{EntraClaims, IdentityType, TokenVersion, mint_rs256_jwt};
 use azuniverse_clock::{Clock, TestClock, parse_duration, parse_instant};
@@ -29,6 +29,8 @@ pub struct AdminExtState {
     pub clock: Arc<dyn Clock>,
     pub test_clock: Option<Arc<TestClock>>,
     pub issuer_base_url: String,
+    pub entra_port: u16,
+    pub is_tls: bool,
     pub allow_token_mint: bool,
 }
 
@@ -38,6 +40,8 @@ pub struct AdminMintRequest {
     #[serde(default)]
     pub tenant: Option<String>,
     pub audience: String,
+    #[serde(default)]
+    pub issuer_base_url: Option<String>,
     #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]
@@ -277,7 +281,11 @@ async fn rotate_key(State(state): State<AdminExtState>) -> Response<Body> {
     }
 }
 
-async fn admin_mint_token(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
+async fn admin_mint_token(
+    State(state): State<AdminExtState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response<Body> {
     if !state.allow_token_mint {
         return json_response(
             StatusCode::FORBIDDEN,
@@ -332,7 +340,8 @@ async fn admin_mint_token(State(state): State<AdminExtState>, body: Body) -> Res
     } else {
         TokenVersion::V2
     };
-    let base = state.issuer_base_url.trim_end_matches('/');
+    let resolved_base = resolve_mint_issuer_base(&state, &headers, req.issuer_base_url.as_deref());
+    let base = resolved_base.trim_end_matches('/');
     let iss = match version {
         TokenVersion::V2 => format!("{base}/{}/v2.0", tenant.tenant_id),
         TokenVersion::V1 => format!("{base}/{}/", tenant.tenant_id),
@@ -480,6 +489,45 @@ async fn clock_resume(State(state): State<AdminExtState>) -> Response<Body> {
     };
     tc.resume();
     json_response(StatusCode::OK, &json!({ "clock_unix_ms": tc.now_millis() }))
+}
+
+fn resolve_mint_issuer_base(
+    state: &AdminExtState,
+    headers: &HeaderMap,
+    override_url: Option<&str>,
+) -> String {
+    if let Some(url) = override_url.map(str::trim).filter(|u| !u.is_empty()) {
+        return url.to_owned();
+    }
+    let is_wildcard =
+        state.issuer_base_url.contains("://0.0.0.0") || state.issuer_base_url.contains("://[::]");
+    if is_wildcard
+        && let Some(host_hdr) = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .filter(|h| !h.is_empty() && !h.chars().any(char::is_whitespace))
+    {
+        let host_only = strip_port(host_hdr);
+        let scheme = if state.is_tls { "https" } else { "http" };
+        let default_port = if state.is_tls { 443 } else { 80 };
+        if state.entra_port == default_port {
+            return format!("{scheme}://{host_only}");
+        }
+        return format!("{scheme}://{host_only}:{}", state.entra_port);
+    }
+    state.issuer_base_url.clone()
+}
+
+fn strip_port(host_header: &str) -> &str {
+    if let Some(rest) = host_header.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return &host_header[..=end + 1];
+        }
+        return host_header;
+    }
+    host_header
+        .rsplit_once(':')
+        .map_or(host_header, |(host, _)| host)
 }
 
 fn json_response<T: serde::Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
