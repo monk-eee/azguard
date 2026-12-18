@@ -16,7 +16,7 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Status
 
-**`v0.1.2` published (`azguard-oidc` and `azguard` on crates.io, Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard`, and 6 signed native binaries on GitHub Releases).**
+**`v0.1.3` published (`azguard-oidc` and `azguard` on crates.io, Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard`, and 6 signed native binaries on GitHub Releases).**
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
@@ -37,7 +37,7 @@ azguard serve --in-memory
 Or run the multi-arch distroless container from GHCR:
 
 ```sh
-docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 ghcr.io/monk-eee/azguard:0.1.2
+docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 ghcr.io/monk-eee/azguard:0.1.3
 ```
 
 Or run from source on the Azuniverse `10050` port block:

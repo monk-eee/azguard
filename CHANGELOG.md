@@ -4,6 +4,12 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-18
+
+### Changed
+
+- Upgraded all 8 `azuniverse-*` platform crate pins from `=0.2.1` to `=0.3.0`, adopting the Microsoft Oxidizer `arty 0.8` / `anyspawn 0.13` / `bytesbuf 0.16` / `fetch 0.23` / `tick 0.11` / `observed 0.32` lockstep.
+
 ## [0.1.2] - 2026-12-18
 
 ### Fixed
