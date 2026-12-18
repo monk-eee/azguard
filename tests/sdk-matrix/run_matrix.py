@@ -197,7 +197,12 @@ def prepare_sdk(sdk: str, work_dir: Path, venv_dir: Path) -> Path:
             check=True,
         )
     elif sdk == "go":
-        subprocess.run(["go", "build", "-o", str(sdk_work / ("probe.exe" if os.name == "nt" else "probe")), "."], cwd=sdk_work, check=True)
+        subprocess.run(["go", "mod", "tidy"], cwd=sdk_work, check=True)
+        subprocess.run(
+            ["go", "build", "-o", str(sdk_work / ("probe.exe" if os.name == "nt" else "probe")), "."],
+            cwd=sdk_work,
+            check=True,
+        )
     return sdk_work
 
 
