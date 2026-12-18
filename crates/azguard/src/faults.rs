@@ -1,4 +1,4 @@
-//! Opt-in deterministic fault injection built directly on `azuniverse-faults` (`=0.2.1`).
+//! Opt-in deterministic fault injection built directly on `azuniverse-faults` (`=0.3.0`).
 
 use axum::Router;
 use axum::body::{Body, to_bytes};

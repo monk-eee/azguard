@@ -1,4 +1,4 @@
-//! Load & latency benchmark suite for Azguard built directly on `azuniverse-bench` (`=0.2.1`).
+//! Load & latency benchmark suite for Azguard built directly on `azuniverse-bench` (`=0.3.0`).
 //!
 //! Run with:
 //! `cargo run --release --locked -p azguard --example bench`

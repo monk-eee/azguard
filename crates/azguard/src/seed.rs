@@ -1,4 +1,4 @@
-//! Declarative idempotent `azguard.toml` seeding built on `azuniverse-seed` (`=0.2.1`).
+//! Declarative idempotent `azguard.toml` seeding built on `azuniverse-seed` (`=0.3.0`).
 
 use crate::store::{
     ApplicationRecord, AssignmentRecord, DEFAULT_ACCESS_TOKEN_TTL_SECS,
