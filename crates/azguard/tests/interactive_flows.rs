@@ -90,6 +90,7 @@ async fn start_interactive_server(frozen_secs: u64) -> (RunningServer, Arc<TestC
     let opts = ServerOptions {
         runtime,
         port: 0,
+        public_url: None,
         tls: None,
         tls_hosts: Vec::new(),
         managed_identity: true,

@@ -102,6 +102,7 @@ async fn start_enterprise_server(frozen_secs: u64) -> (RunningServer, Arc<TestCl
     let opts = ServerOptions {
         runtime,
         port: 0,
+        public_url: None,
         tls: None,
         tls_hosts: Vec::new(),
         managed_identity: true,

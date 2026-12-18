@@ -44,6 +44,7 @@ pub const DEFAULT_MANAGED_IDENTITY_SECRET: &str = "azguard-local-identity-secret
 pub struct ServerOptions {
     pub runtime: RuntimeConfig,
     pub port: u16,
+    pub public_url: Option<String>,
     pub tls: Option<azuniverse_tls::Settings>,
     pub tls_hosts: Vec<String>,
     pub managed_identity: bool,
@@ -161,7 +162,11 @@ pub async fn start_server(
         .into_app_err("failed to inspect Azguard listener address")?;
 
     let scheme = if is_tls { "https" } else { "http" };
-    let base_url = format!("{scheme}://{http_addr}");
+    let base_url = options
+        .public_url
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| format!("{scheme}://{http_addr}"));
 
     let faults = options.runtime.fault_injection.then(|| {
         Arc::new(azuniverse_faults::Faults::new(
@@ -214,6 +219,8 @@ pub async fn start_server(
             clock: Arc::clone(&clock),
             test_clock: test_clock.clone(),
             issuer_base_url: base_url.clone(),
+            entra_port: http_addr.port(),
+            is_tls,
             allow_token_mint: options.runtime.bind.is_loopback() || options.allow_remote_admin_mint,
         }));
     if let Some(f) = faults {
