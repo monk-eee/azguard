@@ -10,52 +10,148 @@
 
 **A single-binary Rust Microsoft Entra ID authentication emulator built on [Azuniverse](https://github.com/monk-eee/azuniverse).**
 
-Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`), `Microsoft.Identity.Web`, MSAL, `Azure.Identity` (`DefaultAzureCredential`), and RS256 JWKS validators locally without Docker or a live cloud tenant. Azguard provides Entra v1/v2 OpenID discovery, RS256 JWKS with live key rotation, `client_credentials` (client secret and `client_assertion`), App Service Managed Identity, seeded tenant/app/user/role topologies, local CA/TLS, fault injection, and a deterministic `TestClock` backed by SQLite WAL.
+Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`), `Microsoft.Identity.Web`, MSAL, `Azure.Identity` (`DefaultAzureCredential`), and RS256 JWKS validators locally without Docker or a live cloud tenant. Azguard runs completely standalone without an Azuniverse host process, providing Entra v1/v2 OpenID discovery, RS256 JWKS with live key rotation, `client_credentials` (client secret and `client_assertion`), App Service Managed Identity, seeded tenant/app/user/role topologies, local CA/TLS, fault injection, and a deterministic `TestClock` backed by SQLite WAL.
+
+[Standalone usage](#standalone-usage) | [Interoperability & Azuniverse](#interoperability-with-azuniverse) | [GitHub Actions & Azure DevOps CI](#use-in-ci-github-actions--azure-devops) | [Default ports](#default-ports) | [Status](#status) | [Project docs](#project-docs)
 
 > Personal open-source project. Not affiliated with, endorsed by, or supported by Microsoft. "Azure", "Microsoft Entra ID", "MSAL", and "MISE" are used only to describe wire compatibility. **Never put production secrets, real tenant credentials, or real signing keys into Azguard.**
 
 ## Status
 
-**`v0.1.3` published (`azguard-oidc` and `azguard` on crates.io, Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.1.3`](https://github.com/monk-eee/azguard/releases/tag/v0.1.3) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.1.3`, and 6 signed native binaries on GitHub Releases).**
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
 - **OAuth 2.0 & Managed Identity**: `POST /{tenant}/oauth2/v2.0/token` (`client_credentials` with constant-time secret verification and RS256 `private_key_jwt` / `client_assertion`), `GET /metadata/identity/oauth2/token` (App Service Managed Identity with `X-IDENTITY-HEADER` and `api-version=2019-08-01`), Entra v1/v2 claim synthesis (`tid`, mandatory `oid`, `idtyp`, `azp`/`appid`, `aud`, `roles`, `scp`, `upn`, `name`, `ver`, `uti`, `rh`), and authentic `AADSTS*` error responses.
 - **Deterministic Test Harness**: Loopback-only `POST /admin/tokens/mint` for black-box test runners (Smokey/FSTOP), `--seed azguard.toml` idempotent seeding, `--tls-generate` local CA via `azuniverse-tls`, `--test-clock` via `azuniverse-clock`, `--fault-injection` via `azuniverse-faults`, and `azguard conformance export`.
 
-## Quick start
+## Standalone usage
 
-Install via Homebrew (macOS & Linux) or crates.io:
+### Install and start
 
 ```sh
+# Homebrew (macOS & Linux)
 brew install monk-eee/tap/azguard
-# or
+
+# Or crates.io
 cargo install azguard --locked
+
+# Start standalone (OIDC/OAuth/MI on :10050, Admin on :10051)
 azguard serve --in-memory
 ```
 
-Or run the multi-arch distroless container from GHCR:
+Or run the multi-arch distroless container from GHCR (no Rust toolchain required):
 
 ```sh
-docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 ghcr.io/monk-eee/azguard:0.1.3
+docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 \
+  ghcr.io/monk-eee/azguard:0.1.3
 ```
 
-Or run from source on the Azuniverse `10050` port block:
+Or run from source:
 
 ```sh
 cargo run --locked -p azguard --bin azguard -- serve --in-memory
 ```
 
-Check health on the admin port:
+### Verify discovery, mint a token, or wire `DefaultAzureCredential`
 
 ```sh
-curl http://127.0.0.1:10051/healthz
+# Readiness & OpenID discovery
+curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10051/readyz
+curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10050/contoso.local/v2.0/.well-known/openid-configuration
+
+# Export IDENTITY_ENDPOINT, IDENTITY_HEADER, and authority URLs for DefaultAzureCredential
+eval "$(azguard env)"
 ```
 
-Print local environment variables (`IDENTITY_ENDPOINT`, `IDENTITY_HEADER`, authority URLs):
+For durable state, pass `--location ./data`. To pre-seed tenants, apps, secrets, users, and app roles, pass `--seed azguard.toml`.
+
+## Interoperability with Azuniverse
+
+Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.0`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
 
 ```sh
-cargo run --locked -p azguard --bin azguard -- env
+# Start Azguard with your tenant/app/role topology
+azguard serve --in-memory --seed azguard.toml
+```
+
+Then point any combination of resource emulators at Azguard's live JWKS URL (`http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys`) — all four auto-refresh on `POST /admin/keys/rotate` without restarts:
+
+- **[Azuifer](https://github.com/monk-eee/azuifer) (Storage):** `azuifer serve --in-memory --tls-generate --oauth jwks --oauth-jwks http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --oauth-issuer "<v1>,<v2>" --oauth-audience <storage-aud>`
+- **[Azcipher](https://github.com/monk-eee/azcipher) (Key Vault):** `azcipher serve --in-memory --location ./vault --tls-generate --auth jwks --authz roles --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --jwks-issuer <v1> --jwks-issuer <v2>`
+- **[Azbus](https://github.com/monk-eee/azbus) (Service Bus):** `azbus serve --in-memory --queue orders --auth jwks --authz roles --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --jwks-issuer <v1> --jwks-issuer <v2> --jwks-audience <sb-aud>`
+- **[Azcrate](https://github.com/monk-eee/azcrate) (Container Registry):** `azcrate serve --registry http://127.0.0.1:5000 --location ./crate --auth jwks --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --issuer <v1> --issuer <v2> --audience <acr-aud>`
+- **Workbench UI & one-command local stack:** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` to auto-register Azguard into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) Entra ID Explorer (mint tokens, decode JWTs in memory, rotate keys, trigger CAE revocation, and advance `TestClock` in lockstep), or launch the whole family in one command with the [Azuniverse local stack guide](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md).
+
+| Product | Azure service | Default ports | Latest |
+| --- | --- | --- | --- |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.0` |
+| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.2` |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.0` |
+| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.2` |
+| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.1.3` |
+| **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.2` |
+
+## Use in CI (GitHub Actions & Azure DevOps)
+
+### GitHub Actions
+
+Run Azguard as a `services:` container so unmodified `DefaultAzureCredential`, MSAL, and MISE tests get live RS256 OIDC + Managed Identity tokens offline:
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      azguard:
+        image: ghcr.io/monk-eee/azguard:0.1.3
+        ports:
+          - 10050:10050
+          - 10051:10051
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for Azguard
+        run: curl --noproxy 127.0.0.1 --fail --retry 15 --retry-connrefused http://127.0.0.1:10051/readyz
+      - name: Run auth integration tests
+        env:
+          IDENTITY_ENDPOINT: http://127.0.0.1:10050/metadata/identity/oauth2/token
+          IDENTITY_HEADER: azguard-local-identity-secret
+          AZGUARD_AUTHORITY: http://127.0.0.1:10050/contoso.local/v2.0
+        run: dotnet test
+```
+
+### Azure DevOps Pipelines
+
+Run Azguard as a sidecar service container on Microsoft-hosted Ubuntu agents (`azure-pipelines.yml`):
+
+```yaml
+trigger:
+  - main
+
+pool:
+  vmImage: ubuntu-latest
+
+resources:
+  containers:
+    - container: azguard
+      image: ghcr.io/monk-eee/azguard:0.1.3
+      ports:
+        - 10050:10050
+        - 10051:10051
+
+services:
+  azguard: azguard
+
+steps:
+  - script: |
+      curl --noproxy 127.0.0.1 --fail --retry 15 --retry-connrefused http://127.0.0.1:10051/readyz
+    displayName: Wait for Azguard
+  - script: dotnet test
+    displayName: Run auth integration tests
+    env:
+      IDENTITY_ENDPOINT: http://127.0.0.1:10050/metadata/identity/oauth2/token
+      IDENTITY_HEADER: azguard-local-identity-secret
+      AZGUARD_AUTHORITY: http://127.0.0.1:10050/contoso.local/v2.0
 ```
 
 ## Default ports
