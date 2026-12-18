@@ -1,4 +1,4 @@
-//! TLS listener and certificate preparation over `azuniverse-tls` (`=0.2.1`) and `tokio-rustls`.
+//! TLS listener and certificate preparation over `azuniverse-tls` (`=0.3.0`) and `tokio-rustls`.
 
 use axum::serve::Listener;
 use azuniverse_tls::{PreparedTls, Settings};
