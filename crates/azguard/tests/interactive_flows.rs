@@ -98,6 +98,7 @@ async fn start_interactive_server(frozen_secs: u64) -> (RunningServer, Arc<TestC
         managed_identity_roles: Vec::new(),
         graph_shim: false,
         allow_remote_admin_mint: false,
+        host_admin_url: None,
         shutdown_on_stdin_eof: false,
     };
     let srv = start_server(&opts, clock, Some(test_clock.clone()))

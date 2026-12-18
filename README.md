@@ -4,6 +4,10 @@
   <img src="assets/azguard_logo.jpg" alt="Azguard logo" width="360">
 </p>
 
+[![CI](https://github.com/monk-eee/azguard/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/monk-eee/azguard/actions/workflows/ci.yml)
+[![Release](https://github.com/monk-eee/azguard/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/monk-eee/azguard/actions/workflows/release.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
+
 **A single-binary Rust Microsoft Entra ID authentication emulator built on [Azuniverse](https://github.com/monk-eee/azuniverse).**
 
 Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`), `Microsoft.Identity.Web`, MSAL, `Azure.Identity` (`DefaultAzureCredential`), and RS256 JWKS validators locally without Docker or a live cloud tenant. Azguard provides Entra v1/v2 OpenID discovery, RS256 JWKS with live key rotation, `client_credentials` (client secret and `client_assertion`), App Service Managed Identity, seeded tenant/app/user/role topologies, local CA/TLS, fault injection, and a deterministic `TestClock` backed by SQLite WAL.

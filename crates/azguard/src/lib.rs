@@ -5,6 +5,7 @@ pub mod cli;
 pub mod conformance;
 pub mod faults;
 pub mod graph_shim;
+pub mod host_reg;
 pub mod http;
 pub mod http_grants;
 pub mod http_obo;
@@ -17,6 +18,7 @@ pub mod tls;
 
 use crate::admin_ext::{AdminExtState, admin_ext_router};
 use crate::faults::faults_admin_router;
+use crate::host_reg::HostRegistration;
 use crate::http::{HttpState, build_http_router};
 use crate::store::GuardStore;
 use crate::tls::{TlsBundle, TlsListener, prepare_tls};
@@ -52,6 +54,8 @@ pub struct ServerOptions {
     pub managed_identity_roles: Vec<String>,
     pub graph_shim: bool,
     pub allow_remote_admin_mint: bool,
+    /// Optional supervising `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`).
+    pub host_admin_url: Option<String>,
     pub shutdown_on_stdin_eof: bool,
 }
 
@@ -67,14 +71,18 @@ pub struct RunningServer {
     pub store: GuardStore,
     pub test_clock: Option<Arc<TestClock>>,
     pub shutdown: Shutdown,
+    host_reg: Option<HostRegistration>,
     http_task: exec::JoinHandle<()>,
     admin_task: exec::JoinHandle<Result<(), std::io::Error>>,
     _tls_temp_dir: Option<TempDir>,
 }
 
 impl RunningServer {
-    /// Triggers graceful shutdown and awaits all listener tasks.
+    /// Triggers graceful shutdown, deregisters from any supervising host, and awaits listener tasks.
     pub async fn stop(self) {
+        if let Some(reg) = &self.host_reg {
+            reg.deregister().await;
+        }
         self.shutdown.trigger();
         let _ = self.http_task.await;
         let _ = self.admin_task.await;
@@ -233,6 +241,14 @@ pub async fn start_server(
     let admin_task =
         exec::spawn(async move { serve_admin(admin_listener, admin, admin_shutdown).await });
 
+    let host_reg = match &options.host_admin_url {
+        Some(url) => {
+            HostRegistration::register(url, admin_addr, http_addr, is_tls, mi_secret.as_deref())
+                .await
+        }
+        None => None,
+    };
+
     Ok(RunningServer {
         http_addr,
         admin_addr,
@@ -244,6 +260,7 @@ pub async fn start_server(
         store,
         test_clock,
         shutdown,
+        host_reg,
         http_task,
         admin_task,
         _tls_temp_dir: tls_temp_dir,
