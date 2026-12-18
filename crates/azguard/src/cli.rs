@@ -101,6 +101,9 @@ struct ServeCmd {
     /// Extra role(s) stamped onto Managed Identity tokens (repeatable).
     #[arg(long = "managed-identity-role", value_name = "ROLE")]
     managed_identity_roles: Vec<String>,
+    /// Enable the opt-in minimal Microsoft Graph shim (`/v1.0/me`, `/v1.0/users/{id}/memberOf`).
+    #[arg(long)]
+    graph_shim: bool,
     /// Explicitly allow `/admin/tokens/mint` when binding a non-loopback address (e.g., isolated containers).
     #[arg(long)]
     allow_remote_admin_mint: bool,
@@ -164,6 +167,7 @@ fn run() -> Result<(), AppError> {
                 managed_identity: !cmd.no_managed_identity,
                 managed_identity_secret: cmd.managed_identity_secret,
                 managed_identity_roles: cmd.managed_identity_roles,
+                graph_shim: cmd.graph_shim,
                 allow_remote_admin_mint: cmd.allow_remote_admin_mint,
                 shutdown_on_stdin_eof: cmd.shutdown_on_stdin_eof,
             };

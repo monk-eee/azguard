@@ -1,10 +1,12 @@
 //! Entra ID OIDC discovery, RS256 JWKS, OAuth 2.0 token, and App Service Managed Identity HTTP router.
 
 use crate::faults::maybe_inject_http_fault;
+use crate::graph_shim::{graph_me, graph_user_member_of};
 use crate::http_grants::{
     device_code_post, handle_authorization_code_grant, handle_device_code_grant,
     handle_refresh_token_grant,
 };
+use crate::http_obo::handle_obo_grant;
 use crate::login_ui::{
     authorize_get, authorize_post, device_page_get, device_page_post, logout_get,
 };
@@ -19,7 +21,7 @@ use azguard_oidc::discovery::{InstanceDiscoveryResponse, OpenIdConfiguration};
 use azguard_oidc::keys::JwksDocument;
 use azguard_oidc::oauth::{
     DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE, MANAGED_IDENTITY_API_VERSION,
-    MANAGED_IDENTITY_PATH, ManagedIdentityResponse, OAuthErrorBody, TokenResponse,
+    MANAGED_IDENTITY_PATH, ManagedIdentityResponse, OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse,
     constant_time_eq, extract_resource_from_scope,
 };
 use azuniverse_clock::Clock;
@@ -42,12 +44,14 @@ pub struct HttpState {
     pub default_base_url: String,
     pub managed_identity_secret: Option<String>,
     pub managed_identity_roles: Vec<String>,
+    pub graph_shim: bool,
     pub faults: Option<Arc<Faults>>,
 }
 
 /// Builds the Axum router serving Entra OIDC, JWKS, OAuth 2.0 token, and Managed Identity routes.
 pub fn build_http_router(state: HttpState) -> Router {
-    Router::new()
+    let graph_enabled = state.graph_shim;
+    let mut router = Router::new()
         .route("/common/discovery/instance", get(instance_discovery))
         .route(
             "/{tenant}/v2.0/.well-known/openid-configuration",
@@ -74,8 +78,17 @@ pub fn build_http_router(state: HttpState) -> Router {
         .route("/{tenant}/oauth2/v2.0/logout", get(logout_get))
         .route("/{tenant}/oauth2/logout", get(logout_get))
         .route("/device", get(device_page_get).post(device_page_post))
-        .route(MANAGED_IDENTITY_PATH, get(managed_identity_token))
-        .with_state(state)
+        .route(MANAGED_IDENTITY_PATH, get(managed_identity_token));
+    if graph_enabled {
+        router = router
+            .route("/v1.0/me", get(graph_me))
+            .route("/v1.0/users/{id}/memberOf", get(graph_user_member_of))
+            .route(
+                "/v1.0/users/{id}/transitiveMemberOf",
+                get(graph_user_member_of),
+            );
+    }
+    router.with_state(state)
 }
 
 pub(crate) fn resolve_base_url(state: &HttpState, headers: &HeaderMap) -> String {
@@ -308,6 +321,17 @@ async fn handle_token(
         }
         DEVICE_CODE_GRANT_TYPE => {
             return handle_device_code_grant(&state, &tenant, &headers, &form).await;
+        }
+        OBO_GRANT_TYPE => {
+            return handle_obo_grant(
+                &state,
+                &tenant,
+                &headers,
+                &form,
+                basic_id.as_deref(),
+                basic_secret.as_deref(),
+            )
+            .await;
         }
         other => {
             return json_response(
@@ -672,6 +696,9 @@ async fn managed_identity_token(
         preferred_username: None,
         email: None,
         groups: Vec::new(),
+        claim_names: std::collections::BTreeMap::new(),
+        claim_sources: std::collections::BTreeMap::new(),
+        xms_cc: Vec::new(),
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };
@@ -728,6 +755,9 @@ fn build_app_claims(
         preferred_username: None,
         email: None,
         groups: Vec::new(),
+        claim_names: std::collections::BTreeMap::new(),
+        claim_sources: std::collections::BTreeMap::new(),
+        xms_cc: Vec::new(),
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     }

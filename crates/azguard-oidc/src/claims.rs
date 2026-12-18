@@ -5,6 +5,7 @@ use crate::keys::{RsaJwk, RsaSigningKey, verify_rs256_jwk};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::digest;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Maximum accepted compact JWT size (16 KiB, matching Azuniverse/Entra bounds).
@@ -96,8 +97,46 @@ pub struct EntraClaims {
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
+    #[serde(
+        default,
+        rename = "_claim_names",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub claim_names: BTreeMap<String, String>,
+    #[serde(
+        default,
+        rename = "_claim_sources",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub claim_sources: BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub xms_cc: Vec<String>,
     pub uti: String,
     pub rh: String,
+}
+
+/// Applies Entra group overage semantics: embeds `groups` directly when `groups.len() <= threshold`,
+/// or emits `_claim_names`/`_claim_sources` pointing at `member_of_endpoint` when exceeded.
+pub fn apply_group_overage(
+    claims: &mut EntraClaims,
+    groups: Vec<String>,
+    threshold: usize,
+    member_of_endpoint: &str,
+) {
+    if groups.len() <= threshold {
+        claims.groups = groups;
+        claims.claim_names.clear();
+        claims.claim_sources.clear();
+    } else {
+        claims.groups.clear();
+        claims
+            .claim_names
+            .insert("groups".to_owned(), "src1".to_owned());
+        claims.claim_sources.insert(
+            "src1".to_owned(),
+            serde_json::json!({ "endpoint": member_of_endpoint }),
+        );
+    }
 }
 
 /// OIDC ID token payload (`openid` scope) emitted alongside access tokens in interactive flows.
@@ -350,6 +389,9 @@ mod tests {
             preferred_username: None,
             email: None,
             groups: Vec::new(),
+            claim_names: BTreeMap::new(),
+            claim_sources: BTreeMap::new(),
+            xms_cc: Vec::new(),
             uti: "test-uti".to_owned(),
             rh: "0.AZGUARD".to_owned(),
         };
@@ -363,5 +405,19 @@ mod tests {
         assert_eq!(hdr.alg, "RS256");
         assert_eq!(hdr.kid, key.kid());
         assert_eq!(decoded, claims);
+
+        let mut overage_claims = claims;
+        apply_group_overage(
+            &mut overage_claims,
+            vec!["g1".to_owned(), "g2".to_owned(), "g3".to_owned()],
+            2,
+            "http://127.0.0.1:10050/v1.0/users/111/memberOf",
+        );
+        assert!(overage_claims.groups.is_empty());
+        assert_eq!(
+            overage_claims.claim_names.get("groups").map(String::as_str),
+            Some("src1")
+        );
+        assert!(overage_claims.claim_sources.contains_key("src1"));
     }
 }

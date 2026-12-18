@@ -17,6 +17,8 @@ pub const DEFAULT_TENANT_DOMAIN: &str = "contoso.local";
 pub const DEFAULT_ACCESS_TOKEN_TTL_SECS: i64 = 3600;
 /// Default refresh token lifetime (14 days).
 pub const DEFAULT_REFRESH_TOKEN_TTL_SECS: i64 = 14 * 86_400;
+/// Default Entra JWT group overage threshold (matches Microsoft Entra ID's 200-group JWT cap).
+pub const DEFAULT_GROUP_OVERAGE_THRESHOLD: usize = 200;
 
 const MIGRATION_V1: &str = r"
 CREATE TABLE signing_keys (
@@ -113,9 +115,26 @@ CREATE TABLE device_codes (
 );
 ";
 
+const MIGRATION_V3: &str = r"
+ALTER TABLE tenants ADD COLUMN group_overage_threshold INTEGER NOT NULL DEFAULT 200;
+
+CREATE TABLE revocations (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id       TEXT NOT NULL,
+    subject_kind    TEXT NOT NULL,
+    subject_id      TEXT NOT NULL,
+    not_before_secs INTEGER NOT NULL,
+    reason          TEXT
+);
+
+CREATE INDEX idx_revocations_lookup
+    ON revocations (tenant_id, subject_kind, subject_id);
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration::sql(1, MIGRATION_V1),
     Migration::sql(2, MIGRATION_V2),
+    Migration::sql(3, MIGRATION_V3),
 ];
 
 /// SQLite schema definition for Azguard (`azguard doctor` and `GuardStore::open`).
@@ -133,6 +152,7 @@ pub struct TenantRecord {
     pub domain: String,
     pub access_token_ttl_secs: i64,
     pub refresh_token_ttl_secs: i64,
+    pub group_overage_threshold: usize,
 }
 
 /// Persisted application / service principal registration.
@@ -249,6 +269,7 @@ impl GuardStore {
                 domain: DEFAULT_TENANT_DOMAIN.to_owned(),
                 access_token_ttl_secs: DEFAULT_ACCESS_TOKEN_TTL_SECS,
                 refresh_token_ttl_secs: DEFAULT_REFRESH_TOKEN_TTL_SECS,
+                group_overage_threshold: DEFAULT_GROUP_OVERAGE_THRESHOLD,
             })
             .await?;
         }
@@ -380,22 +401,27 @@ impl GuardStore {
     /// Returns [`StoreError`] on write failure.
     pub async fn upsert_tenant(&self, tenant: &TenantRecord) -> Result<(), StoreError> {
         let t = tenant.clone();
+        let threshold = i64::try_from(t.group_overage_threshold).unwrap_or(200);
         self.store
             .write(move |tx| -> Result<(), StoreError> {
                 tx.execute(
-                    "INSERT INTO tenants (tenant_id, name, domain, access_token_ttl_secs, refresh_token_ttl_secs)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO tenants (
+                        tenant_id, name, domain, access_token_ttl_secs, refresh_token_ttl_secs,
+                        group_overage_threshold
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(tenant_id) DO UPDATE SET
                        name = excluded.name,
                        domain = excluded.domain,
                        access_token_ttl_secs = excluded.access_token_ttl_secs,
-                       refresh_token_ttl_secs = excluded.refresh_token_ttl_secs",
+                       refresh_token_ttl_secs = excluded.refresh_token_ttl_secs,
+                       group_overage_threshold = excluded.group_overage_threshold",
                     params![
                         t.tenant_id,
                         t.name,
                         t.domain,
                         t.access_token_ttl_secs,
                         t.refresh_token_ttl_secs,
+                        threshold,
                     ],
                 )?;
                 Ok(())
@@ -417,7 +443,8 @@ impl GuardStore {
                     || sel.eq_ignore_ascii_case("organizations")
                 {
                     tx.query_row(
-                        "SELECT tenant_id, name, domain, access_token_ttl_secs, refresh_token_ttl_secs
+                        "SELECT tenant_id, name, domain, access_token_ttl_secs,
+                                refresh_token_ttl_secs, group_overage_threshold
                          FROM tenants ORDER BY rowid ASC LIMIT 1",
                         [],
                         map_tenant_row,
@@ -425,7 +452,8 @@ impl GuardStore {
                     .optional()?
                 } else {
                     tx.query_row(
-                        "SELECT tenant_id, name, domain, access_token_ttl_secs, refresh_token_ttl_secs
+                        "SELECT tenant_id, name, domain, access_token_ttl_secs,
+                                refresh_token_ttl_secs, group_overage_threshold
                          FROM tenants
                          WHERE lower(tenant_id) = lower(?1) OR lower(name) = lower(?1) OR lower(domain) = lower(?1)
                          LIMIT 1",
@@ -448,7 +476,8 @@ impl GuardStore {
         self.store
             .read(|tx| -> Result<Vec<TenantRecord>, StoreError> {
                 let mut stmt = tx.prepare(
-                    "SELECT tenant_id, name, domain, access_token_ttl_secs, refresh_token_ttl_secs
+                    "SELECT tenant_id, name, domain, access_token_ttl_secs,
+                            refresh_token_ttl_secs, group_overage_threshold
                      FROM tenants ORDER BY rowid ASC",
                 )?;
                 let mapped = stmt.query_map([], map_tenant_row)?;
@@ -735,12 +764,15 @@ impl GuardStore {
 fn map_tenant_row(
     row: &azuniverse_store::rusqlite::Row<'_>,
 ) -> azuniverse_store::rusqlite::Result<TenantRecord> {
+    let threshold: i64 = row.get(5)?;
     Ok(TenantRecord {
         tenant_id: row.get(0)?,
         name: row.get(1)?,
         domain: row.get(2)?,
         access_token_ttl_secs: row.get(3)?,
         refresh_token_ttl_secs: row.get(4)?,
+        group_overage_threshold: usize::try_from(threshold)
+            .unwrap_or(DEFAULT_GROUP_OVERAGE_THRESHOLD),
     })
 }
 
