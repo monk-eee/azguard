@@ -31,8 +31,10 @@ survives.
 ## Archived live Microsoft Entra ID evidence
 
 - [`evidence/differential-report.json`](evidence/differential-report.json) and
-  [`evidence/differential-report.md`](evidence/differential-report.md) — **4/8 `exact`**,
-  **4 documented differences** (`jwks_v2_keys` `x5c` vs `{tenantid}` issuer,
-  `error_unknown_client` `400 unauthorized_client` vs `401 invalid_client`,
-  `error_missing_scope` validation order `7000216` vs `700016`, and bare-app vs
-  service-principal `oid`/`sub` claims).
+  [`evidence/differential-report.md`](evidence/differential-report.md) — **8/8 `exact`,
+  0 mismatch** against a live Microsoft Entra ID tenant (`oidc_v2_discovery`,
+  `oidc_v1_discovery`, `jwks_v2_keys` with self-signed DER `x5c` + matching SHA-1
+  `x5t` + tenant-resolved `issuer`, `instance_discovery`,
+  `error_missing_grant_type`, `error_missing_scope` / `AADSTS7000216`,
+  `error_unknown_client` / `AADSTS700016`, and `client_credentials_token_shape`
+  with Service Principal `oid`/`sub`).

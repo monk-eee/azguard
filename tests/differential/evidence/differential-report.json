@@ -1,77 +1,28 @@
 {
   "scenarios": {
     "client_credentials_token_shape": {
-      "diffs": [
-        {
-          "azguard": 0,
-          "entra": 2,
-          "path": "$.core_claims_missing.length"
-        },
-        {
-          "azguard": 10,
-          "entra": 8,
-          "path": "$.core_claims_present.length"
-        },
-        {
-          "azguard": "oid",
-          "entra": "tid",
-          "path": "$.core_claims_present[6]"
-        },
-        {
-          "azguard": "sub",
-          "entra": "ver",
-          "path": "$.core_claims_present[7]"
-        }
-      ],
-      "verdict": "mismatch"
+      "diffs": [],
+      "verdict": "exact"
     },
     "error_missing_grant_type": {
       "diffs": [],
       "verdict": "exact"
     },
     "error_missing_scope": {
-      "diffs": [
-        {
-          "azguard": 700016,
-          "entra": 7000216,
-          "path": "$.first_error_code"
-        }
-      ],
-      "verdict": "mismatch"
+      "diffs": [],
+      "verdict": "exact"
     },
     "error_unknown_client": {
-      "diffs": [
-        {
-          "azguard": "invalid_client",
-          "entra": "unauthorized_client",
-          "path": "$.error"
-        },
-        {
-          "azguard": 401,
-          "entra": 400,
-          "path": "$.status"
-        }
-      ],
-      "verdict": "mismatch"
+      "diffs": [],
+      "verdict": "exact"
     },
     "instance_discovery": {
       "diffs": [],
       "verdict": "exact"
     },
     "jwks_v2_keys": {
-      "diffs": [
-        {
-          "azguard": true,
-          "entra": false,
-          "path": "$.has_issuer_template"
-        },
-        {
-          "azguard": false,
-          "entra": true,
-          "path": "$.has_x5c"
-        }
-      ],
-      "verdict": "mismatch"
+      "diffs": [],
+      "verdict": "exact"
     },
     "oidc_v1_discovery": {
       "diffs": [],
@@ -84,8 +35,8 @@
   },
   "schema_version": "1.0",
   "summary": {
-    "exact": 4,
-    "mismatch": 4,
+    "exact": 8,
+    "mismatch": 0,
     "total": 8
   }
 }

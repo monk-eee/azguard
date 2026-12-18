@@ -86,10 +86,21 @@ impl OAuthErrorBody {
         }
     }
 
-    /// `AADSTS700016`: Application not found in directory.
+    /// `AADSTS700016`: Application not found in directory (Entra returns HTTP 400 `unauthorized_client`).
     #[must_use]
     pub fn invalid_client(detail: &str, timestamp: String) -> Self {
-        Self::aadsts("invalid_client", 700_016, detail, timestamp)
+        Self::aadsts("unauthorized_client", 700_016, detail, timestamp)
+    }
+
+    /// `AADSTS7000216`: Missing `client_secret` or `client_assertion` on confidential client token request (Entra returns HTTP 401 `invalid_client`).
+    #[must_use]
+    pub fn missing_client_credential(timestamp: String) -> Self {
+        Self::aadsts(
+            "invalid_client",
+            7_000_216,
+            "The request body must contain one of the following parameters: 'client_secret' or 'client_assertion'.",
+            timestamp,
+        )
     }
 
     /// `AADSTS7000215`: Invalid client secret provided.
