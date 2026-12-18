@@ -167,6 +167,9 @@ fn run() -> Result<(), AppError> {
                 azuniverse_tls::TlsOptions::default(),
             )
             .into_app_err("invalid TLS configuration")?;
+            let host_admin_url = std::env::var(crate::host_reg::ADMIN_URL_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty());
             let boot =
                 BootOptions::new("azguard").with_seismograph_monitor(runtime.seismograph_monitor);
             let options = ServerOptions {
@@ -180,6 +183,7 @@ fn run() -> Result<(), AppError> {
                 managed_identity_roles: cmd.managed_identity_roles,
                 graph_shim: cmd.graph_shim,
                 allow_remote_admin_mint: cmd.allow_remote_admin_mint,
+                host_admin_url,
                 shutdown_on_stdin_eof: cmd.shutdown_on_stdin_eof,
             };
             block_on_with(&boot, move |_| async move { run_serve(options).await })?
