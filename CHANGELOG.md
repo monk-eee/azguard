@@ -4,6 +4,17 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
+### Fixed
+
+- Matched live Microsoft Entra ID JWKS `x5c` certificate chain + `x5t` thumbprint, tenant `issuer` resolution, and authentic `AADSTS*` error codes (8/8 exact differential parity).
+
+### Added
+
+- Live Microsoft Entra ID differential harness (`tests/differential/run_diff.py`, `sanitize.py`, `test_differential.py`) with sanitized evidence (`tests/differential/evidence/differential-report.json`).
+- Initial crates.io publication of `azguard-oidc` and `azguard` (`cargo install azguard --locked`).
+
 ## [0.1.1] - 2026-12-18
 
 ### Added
