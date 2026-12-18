@@ -25,7 +25,20 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Quick start
 
-Run from source on the Azuniverse `10050` port block:
+Install via Homebrew (macOS & Linux):
+
+```sh
+brew install monk-eee/tap/azguard
+azguard serve --in-memory
+```
+
+Or run the multi-arch distroless container from GHCR:
+
+```sh
+docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 ghcr.io/monk-eee/azguard:0.1.0
+```
+
+Or run from source on the Azuniverse `10050` port block:
 
 ```sh
 cargo run --locked -p azguard --bin azguard -- serve --in-memory
@@ -83,6 +96,7 @@ uv run scripts/test_audits.py
 | --- | --- |
 | [Product specification](docs/specs/azguard.md) | Target scope (`v0.1.0`–`v0.4.0+`), MISE 2.7.0 spike evidence, schema, and FSTOP contract |
 | [Architecture decision records](docs/adr.d/README.md) | Design choices, alternatives, and verification criteria |
+| [5-SDK verification matrix](tests/sdk-matrix/README.md) | Official `.NET`, `Python`, `JavaScript`, `Java`, and `Go` `DefaultAzureCredential` RS256 probes |
 | [Onboarding](ONBOARDING.md) | Mental model, workspace layering, and getting started |
 | [Contributing](CONTRIBUTING.md) | Validation commands, DCO sign-off, and PR discipline |
 | [Agent instructions](AGENTS.md) | Rust, safety, and Oxidizer/`arty` engineering rules |
