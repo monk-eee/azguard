@@ -4,6 +4,17 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+### Added
+
+- Opt-in `azuniverse up --with azguard` loopback host discovery registration (`AZUNIVERSE_ADMIN_URL`, `crates/azguard/src/host_reg.rs`).
+- `azuniverse-bench` (`=0.2.1`) load and latency harness (`crates/azguard/examples/bench.rs`) measuring RS256 token mint/verify throughput and process RSS.
+- 5-SDK `DefaultAzureCredential` RS256 CI verification matrix (`.NET`, `Go`, `Java`, `JavaScript`, `Python`) in `.github/workflows/sdk-matrix.yml` and `tests/sdk-matrix/`.
+- 2-stage crates.io OIDC Trusted Publishing workflow (`.github/workflows/publish-crates.yml`).
+- Real-socket HTTPS (`--tls-generate`) + `--fault-injection` integration tests (`crates/azguard/tests/tls_and_faults.rs`) and real-binary CLI smoke tests (`crates/azguard/tests/cli_smoke.rs`).
+- Homebrew formula published to `monk-eee/homebrew-tap` (`brew install monk-eee/tap/azguard`).
+
 ## [0.1.0] - 2026-12-18
 
 ### Added

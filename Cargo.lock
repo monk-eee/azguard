@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "azguard"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "azguard-oidc",
@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "azguard-oidc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "num-bigint 0.5.1",

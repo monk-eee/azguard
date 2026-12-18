@@ -35,7 +35,7 @@ azguard serve --in-memory
 Or run the multi-arch distroless container from GHCR:
 
 ```sh
-docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 ghcr.io/monk-eee/azguard:0.1.0
+docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 ghcr.io/monk-eee/azguard:0.1.1
 ```
 
 Or run from source on the Azuniverse `10050` port block:
