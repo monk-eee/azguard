@@ -103,3 +103,26 @@ pub fn export_markdown() -> Result<String, AppError> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_manifest_requires_archived_live_evidence_for_exact_claims() {
+        let manifest = load_manifest().expect("parse embedded manifest");
+        assert_eq!(manifest.product, "Azguard");
+        assert!(
+            manifest
+                .operations
+                .iter()
+                .filter(|entry| entry.state == ConformanceState::Exact)
+                .all(|entry| entry
+                    .evidence
+                    .iter()
+                    .any(|e| e == "tests/differential/evidence/differential-report.json")),
+            "every exact claim must cite archived live Entra differential evidence"
+        );
+    }
+}
