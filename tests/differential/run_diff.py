@@ -208,7 +208,8 @@ def probe_authority(
         "has_required_fields": sorted(k for k in REQUIRED_JWKS_KEY_FIELDS if k in first),
         "missing_required_fields": sorted(k for k in REQUIRED_JWKS_KEY_FIELDS if k not in first),
         "has_x5c": isinstance(first.get("x5c"), list) and len(first.get("x5c", [])) > 0,
-        "has_issuer_template": isinstance(first.get("issuer"), str) and "{tenantid}" in first.get("issuer", ""),
+        "has_tenant_issuer": isinstance(first.get("issuer"), str)
+        and first.get("issuer", "").rstrip("/").endswith(f"/{tenant_id}/v2.0"),
     }
 
     # 4. Instance discovery

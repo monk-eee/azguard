@@ -252,6 +252,37 @@ fn oidc_discovery_jwks_client_credentials_and_clock_expiry() {
         assert_eq!(err.error, "invalid_client");
         assert_eq!(err.error_codes, vec![7_000_215]);
 
+        // 7. Missing client credential -> 401 invalid_client AADSTS7000216 (matches live Entra)
+        let (status, miss_body) = http_request(
+            srv.http_addr,
+            "POST",
+            &format!("/{tid}/oauth2/v2.0/token"),
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            b"grant_type=client_credentials&client_id=357ce9aa-b161-4be3-9f01-26c9536a5155",
+        )
+        .await;
+        assert_eq!(status, 401);
+        let miss: OAuthErrorBody = serde_json::from_str(&miss_body).expect("missing cred err");
+        assert_eq!(miss.error, "invalid_client");
+        assert_eq!(miss.error_codes, vec![7_000_216]);
+
+        // 8. Unknown client_id -> 400 unauthorized_client AADSTS700016 (matches live Entra)
+        let (status, unk_body) = http_request(
+            srv.http_addr,
+            "POST",
+            &format!("/{tid}/oauth2/v2.0/token"),
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            format!(
+                "grant_type=client_credentials&client_id=99999999-9999-4999-8999-999999999999&client_secret=x&scope={api_id}/.default"
+            )
+            .as_bytes(),
+        )
+        .await;
+        assert_eq!(status, 400);
+        let unk: OAuthErrorBody = serde_json::from_str(&unk_body).expect("unknown client err");
+        assert_eq!(unk.error, "unauthorized_client");
+        assert_eq!(unk.error_codes, vec![700_016]);
+
         srv.stop().await;
     });
 }

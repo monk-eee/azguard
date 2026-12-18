@@ -211,23 +211,27 @@ async fn serve_jwks(
     if let Some(fault) = maybe_inject_http_fault(state.faults.as_ref(), "GET", &path).await {
         return fault;
     }
-    if matches!(state.store.resolve_tenant(&tenant).await, Ok(None)) {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::tenant_not_found(&tenant, now_iso(state.clock.as_ref())),
-        );
-    }
+    let resolved_tenant = match state.store.resolve_tenant(&tenant).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &OAuthErrorBody::tenant_not_found(&tenant, now_iso(state.clock.as_ref())),
+            );
+        }
+        Err(_) => return internal_error(),
+    };
     let Ok(entries) = state.store.load_keys().await else {
         return internal_error();
     };
     let base = resolve_base_url(&state, &headers);
-    let issuer_template = match version {
-        TokenVersion::V2 => format!("{base}/{{tenantid}}/v2.0"),
-        TokenVersion::V1 => format!("{base}/{{tenantid}}/"),
+    let issuer = match version {
+        TokenVersion::V2 => format!("{base}/{}/v2.0", resolved_tenant.tenant_id),
+        TokenVersion::V1 => format!("{base}/{}/", resolved_tenant.tenant_id),
     };
     let keys = entries
         .into_iter()
-        .map(|entry| entry.key.to_jwk(Some(issuer_template.clone())))
+        .map(|entry| entry.key.to_jwk(Some(issuer.clone())))
         .collect();
     json_response(StatusCode::OK, &JwksDocument { keys })
 }
@@ -351,6 +355,19 @@ async fn handle_token(
         );
     };
 
+    let has_assertion = form.get("client_assertion").is_some_and(|a| !a.is_empty());
+    let has_secret = form
+        .get("client_secret")
+        .map(String::as_str)
+        .or(basic_secret.as_deref())
+        .is_some_and(|s| !s.is_empty());
+    if !has_assertion && !has_secret {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            &OAuthErrorBody::missing_client_credential(now_iso(state.clock.as_ref())),
+        );
+    }
+
     let caller = match state
         .store
         .find_application(&tenant.tenant_id, client_id)
@@ -359,7 +376,7 @@ async fn handle_token(
         Ok(Some(app)) => app,
         Ok(None) => {
             return json_response(
-                StatusCode::UNAUTHORIZED,
+                StatusCode::BAD_REQUEST,
                 &OAuthErrorBody::invalid_client(
                     &format!(
                         "Application with identifier '{client_id}' was not found in the directory."

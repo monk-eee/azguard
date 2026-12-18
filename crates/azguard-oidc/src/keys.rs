@@ -6,7 +6,10 @@
 //! `ring`'s constant-time implementation with zero `unsafe` code in this crate.
 
 use crate::error::OidcError;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer as _;
 use num_traits::{One as _, Zero as _};
@@ -39,6 +42,7 @@ const SMALL_PRIMES: &[u32] = &[
 pub struct RsaSigningKey {
     kid: String,
     x5t: String,
+    x5c_b64: String,
     n_b64: String,
     e_b64: String,
     key_pair: Arc<RsaKeyPair>,
@@ -66,6 +70,8 @@ pub struct RsaJwk {
     pub x5t: String,
     pub n: String,
     pub e: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x5c: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
 }
@@ -123,16 +129,20 @@ impl RsaSigningKey {
         let n_b64 = URL_SAFE_NO_PAD.encode(modulus);
         let e_b64 = URL_SAFE_NO_PAD.encode(exponent);
 
-        // Derive a stable, collision-resistant kid and Entra-style x5t from the public key bytes.
+        // Derive a stable, collision-resistant kid and a deterministic self-signed X.509v3
+        // certificate (`x5c`) whose SHA-1 thumbprint forms the RFC 7517 / Entra `x5t` claim.
         let sha256 = digest::digest(&digest::SHA256, pub_bytes);
-        let sha1 = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, pub_bytes);
         let kid = kid
             .unwrap_or_else(|| format!("azg-{}", URL_SAFE_NO_PAD.encode(&sha256.as_ref()[..12])));
+        let cert_der = build_self_signed_x509_der(&key_pair, pub_bytes, sha256.as_ref())?;
+        let sha1 = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &cert_der);
         let x5t = URL_SAFE_NO_PAD.encode(sha1.as_ref());
+        let x5c_b64 = STANDARD.encode(&cert_der);
 
         Ok(Self {
             kid,
             x5t,
+            x5c_b64,
             n_b64,
             e_b64,
             key_pair: Arc::new(key_pair),
@@ -169,6 +179,7 @@ impl RsaSigningKey {
             x5t: self.x5t.clone(),
             n: self.n_b64.clone(),
             e: self.e_b64.clone(),
+            x5c: vec![self.x5c_b64.clone()],
             issuer: issuer_template,
         }
     }
@@ -384,6 +395,71 @@ fn encode_pkcs8_rsa_private_key(pkcs1: &[u8]) -> Vec<u8> {
     wrap_der(0x30, &body)
 }
 
+/// Builds a deterministic self-signed DER X.509v3 certificate for JWK `x5c` / `x5t` parity.
+fn build_self_signed_x509_der(
+    key_pair: &RsaKeyPair,
+    pkcs1_pub_der: &[u8],
+    pub_sha256: &[u8],
+) -> Result<Vec<u8>, OidcError> {
+    // sha256WithRSAEncryption OID 1.2.840.113549.1.1.11 + NULL.
+    const SHA256_RSA_ALG_ID: &[u8] = &[
+        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00,
+    ];
+    // rsaEncryption OID 1.2.840.113549.1.1.1 + NULL.
+    const RSA_ALG_ID: &[u8] = &[
+        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+    ];
+    // DN: CN=azguard-signing (OID 2.5.4.3, UTF8String).
+    let mut atv = vec![0x06, 0x03, 0x55, 0x04, 0x03];
+    atv.extend_from_slice(&wrap_der(0x0c, b"azguard-signing"));
+    let name = wrap_der(0x30, &wrap_der(0x31, &wrap_der(0x30, &atv)));
+
+    // Validity: 2024-01-01T00:00:00Z .. 2099-12-31T23:59:59Z (covers all test clocks).
+    let mut validity_inner = wrap_der(0x17, b"240101000000Z");
+    validity_inner.extend_from_slice(&wrap_der(0x18, b"20991231235959Z"));
+    let validity = wrap_der(0x30, &validity_inner);
+
+    // SubjectPublicKeyInfo: SEQUENCE { rsaEncryption, BIT STRING (0 unused bits || PKCS#1 pub) }.
+    let mut pub_bits = Vec::with_capacity(pkcs1_pub_der.len() + 1);
+    pub_bits.push(0x00);
+    pub_bits.extend_from_slice(pkcs1_pub_der);
+    let mut spki_inner = Vec::with_capacity(RSA_ALG_ID.len() + pub_bits.len() + 8);
+    spki_inner.extend_from_slice(RSA_ALG_ID);
+    spki_inner.extend_from_slice(&wrap_der(0x03, &pub_bits));
+    let spki = wrap_der(0x30, &spki_inner);
+
+    // Deterministic positive 16-byte serial derived from the public key's SHA-256.
+    let mut serial = [0u8; 16];
+    serial.copy_from_slice(&pub_sha256[..16]);
+    serial[0] = (serial[0] & 0x7f) | 0x01;
+
+    let mut tbs_inner = Vec::with_capacity(pkcs1_pub_der.len() + 128);
+    tbs_inner.extend_from_slice(&[0xa0, 0x03, 0x02, 0x01, 0x02]); // version v3 (2)
+    push_der_integer(&mut tbs_inner, &serial);
+    tbs_inner.extend_from_slice(SHA256_RSA_ALG_ID);
+    tbs_inner.extend_from_slice(&name); // issuer
+    tbs_inner.extend_from_slice(&validity);
+    tbs_inner.extend_from_slice(&name); // subject
+    tbs_inner.extend_from_slice(&spki);
+    let tbs = wrap_der(0x30, &tbs_inner);
+
+    let rng = SystemRandom::new();
+    let mut sig = vec![0u8; key_pair.public().modulus_len()];
+    key_pair
+        .sign(&RSA_PKCS1_SHA256, &rng, &tbs, &mut sig)
+        .map_err(|_| OidcError::SigningFailed)?;
+
+    let mut sig_bits = Vec::with_capacity(sig.len() + 1);
+    sig_bits.push(0x00);
+    sig_bits.extend_from_slice(&sig);
+
+    let mut cert_inner = Vec::with_capacity(tbs.len() + sig_bits.len() + 32);
+    cert_inner.extend_from_slice(&tbs);
+    cert_inner.extend_from_slice(SHA256_RSA_ALG_ID);
+    cert_inner.extend_from_slice(&wrap_der(0x03, &sig_bits));
+    Ok(wrap_der(0x30, &cert_inner))
+}
+
 fn push_der_integer(out: &mut Vec<u8>, bytes: &[u8]) {
     let trimmed = match bytes.iter().position(|&b| b != 0) {
         Some(pos) => &bytes[pos..],
@@ -438,6 +514,14 @@ mod tests {
         assert_eq!(jwk.kty, "RSA");
         assert_eq!(jwk.alg, "RS256");
         assert_eq!(jwk.key_use, "sig");
+        assert_eq!(jwk.x5c.len(), 1);
+        let cert_der = STANDARD.decode(&jwk.x5c[0]).expect("x5c b64");
+        assert_eq!(cert_der[0], 0x30);
+        assert_eq!(
+            jwk.x5t,
+            URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &cert_der))
+        );
+        assert_eq!(jwk.x5c, reloaded.to_jwk(None).x5c);
         let n_bytes = URL_SAFE_NO_PAD.decode(&jwk.n).expect("n b64");
         assert_eq!(n_bytes.len(), 256);
 

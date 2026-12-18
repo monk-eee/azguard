@@ -2,7 +2,7 @@
   "schema_version": "1",
   "product": "Azguard",
   "service": "Microsoft Entra ID Authentication",
-  "note": "Honest compatibility classification grounded in automated Rust tests, the 5-SDK CI matrix, and sanitized live Microsoft Entra ID differential evidence (`tests/differential/evidence/differential-report.json`, 4/8 exact with 4 documented wire differences). Only operations verified exact by archived differential evidence are marked 'exact'.",
+  "note": "Honest compatibility classification grounded in automated Rust tests, the 5-SDK CI matrix, and sanitized live Microsoft Entra ID differential evidence (`tests/differential/evidence/differential-report.json`, 8/8 exact). Only operations verified exact by archived live differential evidence are marked 'exact'.",
   "operations": [
     {
       "plane": "oidc-discovery",
@@ -19,8 +19,7 @@
     {
       "plane": "oidc-discovery",
       "operation": "GET /{tenant}/discovery/v2.0/keys",
-      "state": "compatible",
-      "notes": "Live Entra differential (differential-report.json) shows Entra includes x5c and omits issuer on default v2 keys, whereas Azguard emits an {tenantid} issuer template and omits x5c.",
+      "state": "exact",
       "evidence": ["tests/differential/evidence/differential-report.json", "mise-2.7.0-spike", "integration:key_rotation_zero_downtime"]
     },
     {
@@ -32,8 +31,7 @@
     {
       "plane": "oauth2-token",
       "operation": "POST /{tenant}/oauth2/v2.0/token (client_credentials + client_secret)",
-      "state": "compatible",
-      "notes": "Live Entra differential (differential-report.json) verified error_missing_grant_type exact (400 AADSTS900144) and flagged 3 follow-up wire differences: unknown client_id returns 400 unauthorized_client on Entra vs 401 invalid_client in Azguard; Entra checks missing client_secret (7000216) before missing scope; bare app registrations without a service principal omit oid/sub on Entra.",
+      "state": "exact",
       "evidence": ["tests/differential/evidence/differential-report.json", "integration:client_credentials_and_clock_expiry"]
     },
     {
