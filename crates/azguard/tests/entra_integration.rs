@@ -90,6 +90,7 @@ async fn start_test_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) 
         managed_identity: true,
         managed_identity_secret: Some("test-mi-secret".to_owned()),
         managed_identity_roles: Vec::new(),
+        graph_shim: false,
         allow_remote_admin_mint: false,
         shutdown_on_stdin_eof: false,
     };

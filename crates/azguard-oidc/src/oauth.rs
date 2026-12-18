@@ -15,6 +15,8 @@ pub const JWT_BEARER_CLIENT_ASSERTION_TYPE: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 /// RFC 8628 Device Authorization grant type.
 pub const DEVICE_CODE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// RFC 7523 / Entra On-Behalf-Of (OBO) JWT bearer grant type.
+pub const OBO_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
 /// Standard Entra OAuth 2.0 token response (`POST /{tenant}/oauth2/v2.0/token`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +186,41 @@ impl OAuthErrorBody {
     pub fn access_denied(detail: &str, timestamp: String) -> Self {
         Self::aadsts("access_denied", 65_004, detail, timestamp)
     }
+
+    /// `AADSTS50013`: Assertion failed signature, audience, or lifetime validation in OBO.
+    #[must_use]
+    pub fn invalid_obo_assertion(detail: &str, timestamp: String) -> Self {
+        Self::aadsts("invalid_grant", 50_013, detail, timestamp)
+    }
+
+    /// `AADSTS50076`: Continuous Access Evaluation (CAE) revocation or step-up required.
+    #[must_use]
+    pub fn interaction_required_cae(detail: &str, timestamp: String) -> Self {
+        Self::aadsts("interaction_required", 50_076, detail, timestamp)
+    }
+
+    /// `AADSTS65001`: The user or administrator has not consented to use the application.
+    #[must_use]
+    pub fn consent_required(detail: &str, timestamp: String) -> Self {
+        Self::aadsts("invalid_grant", 65_001, detail, timestamp)
+    }
+}
+
+/// Formats an Entra Continuous Access Evaluation (CAE) `WWW-Authenticate` Bearer challenge header.
+#[must_use]
+pub fn cae_www_authenticate_header(authorization_uri: &str, not_before_secs: i64) -> String {
+    let challenge_json = serde_json::json!({
+        "access_token": {
+            "nbf": {
+                "essential": true,
+                "value": not_before_secs.to_string()
+            }
+        }
+    });
+    let claims_b64 = URL_SAFE_NO_PAD.encode(challenge_json.to_string().as_bytes());
+    format!(
+        "Bearer realm=\"\", authorization_uri=\"{authorization_uri}\", error=\"insufficient_claims\", claims=\"{claims_b64}\""
+    )
 }
 
 /// Constant-time byte comparison for client secrets and managed-identity headers.

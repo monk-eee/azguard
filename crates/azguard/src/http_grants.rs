@@ -12,8 +12,8 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Response, StatusCode};
 use azguard_oidc::claims::{
-    EntraClaims, IdTokenClaims, IdentityType, TokenVersion, compute_at_hash, mint_rs256_id_token,
-    mint_rs256_jwt,
+    EntraClaims, IdTokenClaims, IdentityType, TokenVersion, apply_group_overage, compute_at_hash,
+    mint_rs256_id_token, mint_rs256_jwt,
 };
 use azguard_oidc::oauth::{
     DeviceAuthorizationResponse, OAuthErrorBody, TokenResponse, constant_time_eq, verify_pkce_s256,
@@ -354,6 +354,26 @@ pub async fn handle_refresh_token_grant(
         return internal_error();
     };
 
+    if let Ok(Some(_nbf)) = state
+        .store
+        .revocation_not_before(
+            &tenant.tenant_id,
+            &user.oid,
+            Some(&caller.client_id),
+            "",
+            rotated.issued_at_secs,
+        )
+        .await
+    {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &OAuthErrorBody::interaction_required_cae(
+                "Refresh token blocked by Continuous Access Evaluation revocation.",
+                now_iso(state.clock.as_ref()),
+            ),
+        );
+    }
+
     let scope = form
         .get("scope")
         .filter(|s| !s.is_empty())
@@ -461,11 +481,12 @@ async fn issue_user_token_response(
     let (aud, scp_value, roles) = resolve_user_target(state, tenant, caller, user, &scopes).await;
 
     let base = resolve_base_url(state, headers);
-    let iss = format!("{}/{}/v2.0", base.trim_end_matches('/'), tenant.tenant_id);
+    let base_trimmed = base.trim_end_matches('/');
+    let iss = format!("{base_trimmed}/{}/v2.0", tenant.tenant_id);
     let now = now_secs(state.clock.as_ref());
     let exp = now + tenant.access_token_ttl_secs;
 
-    let access_claims = EntraClaims {
+    let mut access_claims = EntraClaims {
         aud,
         iss: iss.clone(),
         iat: now,
@@ -485,10 +506,20 @@ async fn issue_user_token_response(
         name: Some(user.display_name.clone()),
         preferred_username: Some(user.upn.clone()),
         email: user.email.clone(),
-        groups: user.groups.clone(),
+        groups: Vec::new(),
+        claim_names: std::collections::BTreeMap::new(),
+        claim_sources: std::collections::BTreeMap::new(),
+        xms_cc: vec!["CP1".to_owned()],
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };
+    let member_of_url = format!("{base_trimmed}/v1.0/users/{}/memberOf", user.oid);
+    apply_group_overage(
+        &mut access_claims,
+        user.groups.clone(),
+        tenant.group_overage_threshold,
+        &member_of_url,
+    );
 
     let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
         return internal_error();

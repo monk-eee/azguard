@@ -6,11 +6,12 @@
 //!   is enabled.
 
 use crate::store::GuardStore;
+use crate::store_enterprise::RevocationSubject;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderValue, Response, StatusCode, header};
-use axum::routing::post;
+use axum::routing::{get, post};
 use azguard_oidc::claims::{EntraClaims, IdentityType, TokenVersion, mint_rs256_jwt};
 use azuniverse_clock::{Clock, TestClock, parse_duration, parse_instant};
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,8 @@ pub fn admin_ext_router(state: AdminExtState) -> Router {
     let mut router = Router::new()
         .route("/admin/keys/rotate", post(rotate_key))
         .route("/admin/tokens/mint", post(admin_mint_token))
+        .route("/admin/tokens/revoke", post(admin_revoke_token))
+        .route("/admin/tokens/revocations", get(admin_list_revocations))
         .route("/admin/device/approve", post(admin_device_approve))
         .route("/admin/device/deny", post(admin_device_deny));
     if state.test_clock.is_some() {
@@ -88,6 +91,79 @@ pub fn admin_ext_router(state: AdminExtState) -> Router {
             .route("/clock/resume", post(clock_resume));
     }
     router.with_state(state)
+}
+
+#[derive(Deserialize)]
+struct AdminRevokeRequest {
+    #[serde(default)]
+    tenant: Option<String>,
+    subject_kind: RevocationSubject,
+    subject_id: String,
+    #[serde(default)]
+    not_before_secs: Option<i64>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn admin_revoke_token(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
+    let Ok(bytes) = to_bytes(body, MAX_ADMIN_BODY_BYTES).await else {
+        return json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({ "error": "request body exceeds 32 KiB limit" }),
+        );
+    };
+    let req: AdminRevokeRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": format!("invalid revoke request JSON: {err}") }),
+            );
+        }
+    };
+    if req.subject_id.trim().is_empty() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "subject_id must not be empty" }),
+        );
+    }
+    let tenant_sel = req.tenant.as_deref().unwrap_or("common");
+    let Ok(Some(tenant)) = state.store.resolve_tenant(tenant_sel).await else {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "error": format!("tenant '{tenant_sel}' not found") }),
+        );
+    };
+    let nbf = req
+        .not_before_secs
+        .unwrap_or_else(|| state.clock.now_millis() / 1000);
+    match state
+        .store
+        .record_revocation(
+            &tenant.tenant_id,
+            req.subject_kind,
+            &req.subject_id,
+            nbf,
+            req.reason,
+        )
+        .await
+    {
+        Ok(record) => json_response(StatusCode::CREATED, &record),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": err.to_string() }),
+        ),
+    }
+}
+
+async fn admin_list_revocations(State(state): State<AdminExtState>) -> Response<Body> {
+    match state.store.list_revocations().await {
+        Ok(revocations) => json_response(StatusCode::OK, &json!({ "revocations": revocations })),
+        Err(err) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": err.to_string() }),
+        ),
+    }
 }
 
 #[derive(Deserialize)]
@@ -295,6 +371,9 @@ async fn admin_mint_token(State(state): State<AdminExtState>, body: Body) -> Res
         preferred_username: req.upn,
         email: None,
         groups: req.groups,
+        claim_names: std::collections::BTreeMap::new(),
+        claim_sources: std::collections::BTreeMap::new(),
+        xms_cc: Vec::new(),
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };

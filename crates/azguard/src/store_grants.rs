@@ -55,6 +55,7 @@ pub struct RefreshTokenRecord {
     pub client_id: String,
     pub user_oid: String,
     pub scope: String,
+    pub issued_at_secs: i64,
     pub new_refresh_token: String,
 }
 
@@ -279,11 +280,20 @@ impl GuardStore {
         let new_exp = now + ttl_secs.max(1);
         self.store
             .write(move |tx| -> Result<RefreshOutcome, StoreError> {
-                type RowTuple = (String, String, String, String, String, i64, Option<i64>);
+                type RowTuple = (
+                    String,
+                    String,
+                    String,
+                    String,
+                    String,
+                    i64,
+                    i64,
+                    Option<i64>,
+                );
                 let row: Option<RowTuple> = tx
                     .query_row(
                         "SELECT family_id, tenant_id, client_id, user_oid, scope,
-                                expires_at_secs, revoked_at_secs
+                                issued_at_secs, expires_at_secs, revoked_at_secs
                          FROM refresh_tokens WHERE token_hash = ?1",
                         params![old_hash],
                         |r| {
@@ -295,6 +305,7 @@ impl GuardStore {
                                 r.get(4)?,
                                 r.get(5)?,
                                 r.get(6)?,
+                                r.get(7)?,
                             ))
                         },
                     )
@@ -305,6 +316,7 @@ impl GuardStore {
                     client_id,
                     user_oid,
                     scope,
+                    issued_at_secs,
                     expires_at,
                     revoked_at,
                 )) = row
@@ -342,6 +354,7 @@ impl GuardStore {
                     client_id,
                     user_oid,
                     scope,
+                    issued_at_secs,
                     new_refresh_token: new_raw,
                 }))
             })

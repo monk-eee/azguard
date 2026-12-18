@@ -87,6 +87,24 @@
       "operation": "GET /{tenant}/oauth2/v2.0/logout",
       "state": "compatible",
       "evidence": ["integration:device_code_flow_and_logout"]
+    },
+    {
+      "plane": "oauth2-token",
+      "operation": "POST /{tenant}/oauth2/v2.0/token (On-Behalf-Of jwt-bearer)",
+      "state": "compatible",
+      "evidence": ["integration:obo_chain_and_negative_cases"]
+    },
+    {
+      "plane": "graph-shim",
+      "operation": "GET /v1.0/me + /v1.0/users/{id}/memberOf (opt-in --graph-shim + group overage)",
+      "state": "compatible",
+      "evidence": ["integration:group_overage_graph_shim_and_cae_revocation"]
+    },
+    {
+      "plane": "admin-testing",
+      "operation": "POST /admin/tokens/revoke + CAE insufficient_claims challenge",
+      "state": "compatible",
+      "evidence": ["integration:group_overage_graph_shim_and_cae_revocation"]
     }
   ]
 }

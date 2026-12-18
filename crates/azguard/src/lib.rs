@@ -4,11 +4,14 @@ pub mod admin_ext;
 pub mod cli;
 pub mod conformance;
 pub mod faults;
+pub mod graph_shim;
 pub mod http;
 pub mod http_grants;
+pub mod http_obo;
 pub mod login_ui;
 pub mod seed;
 pub mod store;
+pub mod store_enterprise;
 pub mod store_grants;
 pub mod tls;
 
@@ -46,6 +49,7 @@ pub struct ServerOptions {
     pub managed_identity: bool,
     pub managed_identity_secret: Option<String>,
     pub managed_identity_roles: Vec<String>,
+    pub graph_shim: bool,
     pub allow_remote_admin_mint: bool,
     pub shutdown_on_stdin_eof: bool,
 }
@@ -178,6 +182,7 @@ pub async fn start_server(
         default_base_url: base_url.clone(),
         managed_identity_secret: mi_secret.clone(),
         managed_identity_roles: options.managed_identity_roles.clone(),
+        graph_shim: options.graph_shim,
         faults: faults.clone(),
     });
 

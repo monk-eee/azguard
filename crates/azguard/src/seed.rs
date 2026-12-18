@@ -2,7 +2,8 @@
 
 use crate::store::{
     ApplicationRecord, AssignmentRecord, DEFAULT_ACCESS_TOKEN_TTL_SECS,
-    DEFAULT_REFRESH_TOKEN_TTL_SECS, GuardStore, TenantRecord, UserRecord,
+    DEFAULT_GROUP_OVERAGE_THRESHOLD, DEFAULT_REFRESH_TOKEN_TTL_SECS, GuardStore, TenantRecord,
+    UserRecord,
 };
 use azguard_oidc::TokenVersion;
 use azuniverse_clock::parse_duration;
@@ -35,6 +36,7 @@ pub struct TenantSeed {
     pub domain: String,
     pub access_token_ttl: Option<String>,
     pub refresh_token_ttl: Option<String>,
+    pub group_overage_threshold: Option<usize>,
 }
 
 /// One `[[apps]]` entry in `azguard.toml`.
@@ -152,6 +154,9 @@ pub async fn apply_seed_document(
                 domain: t.domain.clone(),
                 access_token_ttl_secs: access_ttl.max(1),
                 refresh_token_ttl_secs: refresh_ttl.max(1),
+                group_overage_threshold: t
+                    .group_overage_threshold
+                    .unwrap_or(DEFAULT_GROUP_OVERAGE_THRESHOLD),
             })
             .await
             .into_app_err("failed to persist seeded tenant")?;
