@@ -1,0 +1,97 @@
+name: 5-SDK DefaultAzureCredential matrix
+
+on:
+  pull_request:
+    paths:
+      - 'tests/sdk-matrix/**'
+      - '.github/workflows/sdk-matrix.yml'
+      - 'crates/azguard/**'
+      - 'crates/azguard-oidc/**'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/sdk-matrix/**'
+      - '.github/workflows/sdk-matrix.yml'
+      - 'crates/azguard/**'
+      - 'crates/azguard-oidc/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-matrix-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  build:
+    name: Build azguard & test matrix driver
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Run offline matrix driver tests
+        run: python -m unittest discover -s tests/sdk-matrix -p "test_*.py"
+      - run: rustup show
+      - run: cargo build --locked -p azguard --bin azguard
+      - run: target/debug/azguard --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: azguard-linux-debug
+          path: target/debug/azguard
+          retention-days: 1
+          if-no-files-found: error
+
+  sdk:
+    name: SDK matrix (${{ matrix.sdk }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [dotnet, python, js, java, go]
+    env:
+      SDK: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: azguard-linux-debug
+          path: ${{ runner.temp }}/azguard-bin
+      - name: Install azguard
+        run: |
+          chmod +x "$RUNNER_TEMP/azguard-bin/azguard"
+          "$RUNNER_TEMP/azguard-bin/azguard" --version
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.sdk == 'python' && '3.13' || '3.12' }}
+      - if: matrix.sdk == 'dotnet'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '8.0.x'
+      - if: matrix.sdk == 'js'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+      - if: matrix.sdk == 'java'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+      - if: matrix.sdk == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: tests/sdk-matrix/go/go.mod
+          cache: false
+      - name: Prepare ${{ matrix.sdk }} probe
+        run: python tests/sdk-matrix/run_matrix.py --sdk "$SDK" --work-dir "$RUNNER_TEMP/sdk-work" --venv "$RUNNER_TEMP/sdk-venv" --prepare-only
+      - name: Run ${{ matrix.sdk }} DefaultAzureCredential RS256 probe
+        run: python tests/sdk-matrix/run_matrix.py --azguard "$RUNNER_TEMP/azguard-bin/azguard" --sdk "$SDK" --work-dir "$RUNNER_TEMP/sdk-work" --venv "$RUNNER_TEMP/sdk-venv"
