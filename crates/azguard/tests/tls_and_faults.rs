@@ -1,0 +1,234 @@
+//! Real-socket integration tests for Azguard local CA HTTPS (`--tls-generate`) and
+//! deterministic HTTP fault injection (`--fault-injection` via `azuniverse-faults`).
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use azguard::{ServerOptions, start_server};
+use azguard_oidc::discovery::OpenIdConfiguration;
+use azguard_oidc::keys::JwksDocument;
+use azuniverse_clock::{Clock, SystemClock};
+use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
+use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults};
+use clap::Parser;
+use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject as _;
+use serde_json::json;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+#[derive(Parser)]
+struct DummyCli {
+    #[command(flatten)]
+    runtime: RuntimeArgs,
+}
+
+fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    disable_seismograph_recording();
+    let boot = BootOptions::new("azguard-tls-faults-test");
+    block_on_with(&boot, move |_| fut).expect("arty boot");
+}
+
+async fn http_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if !body.is_empty() {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.expect("write head");
+    if !body.is_empty() {
+        stream.write_all(body).await.expect("write body");
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    let text = String::from_utf8(raw).expect("utf8");
+    let (head, resp_body) = text.split_once("\r\n\r\n").expect("framing");
+    let status: u16 = head
+        .lines()
+        .next()
+        .expect("status")
+        .split_whitespace()
+        .nth(1)
+        .expect("code")
+        .parse()
+        .expect("u16");
+    (status, head.to_owned(), resp_body.to_owned())
+}
+
+#[test]
+fn tls_generate_serves_https_discovery_and_jwks() {
+    boot_test(async {
+        let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
+        let runtime = cli
+            .runtime
+            .resolve(&RuntimeDefaults {
+                admin_port: 0,
+                location: std::path::PathBuf::from("./data"),
+            })
+            .expect("runtime");
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let opts = ServerOptions {
+            runtime,
+            port: 0,
+            public_url: None,
+            tls: Some(azuniverse_tls::Settings::Generate),
+            tls_hosts: vec!["azguard.local".to_owned()],
+            managed_identity: true,
+            managed_identity_secret: None,
+            managed_identity_roles: Vec::new(),
+            graph_shim: false,
+            allow_remote_admin_mint: false,
+            host_admin_url: None,
+            shutdown_on_stdin_eof: false,
+        };
+        let srv = start_server(&opts, clock, None).await.expect("start TLS");
+        assert!(srv.is_tls);
+        let ca_pem = srv
+            .ca_certificate_pem
+            .as_deref()
+            .expect("exported local CA PEM");
+
+        // Build a rustls client trusting ONLY Azguard's generated local CA.
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+            roots.add(cert.expect("parse CA cert")).expect("add CA");
+        }
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let client_cfg = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client_cfg));
+
+        let tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+        let tcp = TcpStream::connect(srv.http_addr).await.expect("tcp");
+        let server_name = ServerName::try_from("127.0.0.1").expect("ip SNI");
+        let mut tls = connector.connect(server_name, tcp).await.expect("tls");
+        let req = format!(
+            "GET /{tid}/v2.0/.well-known/openid-configuration HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            srv.http_addr
+        );
+        tls.write_all(req.as_bytes()).await.expect("write");
+        let mut raw = Vec::new();
+        tls.read_to_end(&mut raw).await.expect("read");
+        let text = String::from_utf8(raw).expect("utf8");
+        let (head, body) = text.split_once("\r\n\r\n").expect("http");
+        assert!(head.starts_with("HTTP/1.1 200"), "head={head}");
+        let oidc: OpenIdConfiguration = serde_json::from_str(body).expect("oidc");
+        assert!(oidc.issuer.starts_with("https://"), "iss={}", oidc.issuer);
+        assert!(oidc.jwks_uri.starts_with("https://"));
+
+        // Fetch JWKS over HTTPS too.
+        let tcp2 = TcpStream::connect(srv.http_addr).await.expect("tcp2");
+        let mut tls2 = connector
+            .connect(ServerName::try_from("127.0.0.1").expect("ip"), tcp2)
+            .await
+            .expect("tls2");
+        let req2 = format!(
+            "GET /{tid}/discovery/v2.0/keys HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            srv.http_addr
+        );
+        tls2.write_all(req2.as_bytes()).await.expect("write2");
+        let mut raw2 = Vec::new();
+        tls2.read_to_end(&mut raw2).await.expect("read2");
+        let text2 = String::from_utf8(raw2).expect("utf8");
+        let (_, body2) = text2.split_once("\r\n\r\n").expect("http2");
+        let jwks: JwksDocument = serde_json::from_str(body2).expect("jwks");
+        assert_eq!(jwks.keys.len(), 1);
+        assert_eq!(jwks.keys[0].alg, "RS256");
+
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn fault_injection_overrides_jwks_and_clears_cleanly() {
+    boot_test(async {
+        let cli = DummyCli::parse_from([
+            "azguard",
+            "--in-memory",
+            "--admin-port",
+            "0",
+            "--fault-injection",
+            "--fault-seed",
+            "42",
+        ]);
+        let runtime = cli
+            .runtime
+            .resolve(&RuntimeDefaults {
+                admin_port: 0,
+                location: std::path::PathBuf::from("./data"),
+            })
+            .expect("runtime");
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let opts = ServerOptions {
+            runtime,
+            port: 0,
+            public_url: None,
+            tls: None,
+            tls_hosts: Vec::new(),
+            managed_identity: true,
+            managed_identity_secret: None,
+            managed_identity_roles: Vec::new(),
+            graph_shim: false,
+            allow_remote_admin_mint: false,
+            host_admin_url: None,
+            shutdown_on_stdin_eof: false,
+        };
+        let srv = start_server(&opts, clock, None).await.expect("start");
+        let tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+        let jwks_path = format!("/{tid}/discovery/v2.0/keys");
+
+        // 1. Add a 503 + Retry-After fault rule via POST /faults.
+        let rule = serde_json::to_vec(&json!({
+            "service": "entra",
+            "method": "GET",
+            "path_prefix": jwks_path,
+            "percent": 100,
+            "status": 503,
+            "error_code": "TemporarilyUnavailable",
+            "message": "Simulated JWKS outage",
+            "retry_after_secs": 7
+        }))
+        .expect("rule json");
+        let (status, _, body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/faults",
+            &[("Content-Type", "application/json")],
+            &rule,
+        )
+        .await;
+        assert_eq!(status, 201, "add fault body={body}");
+
+        // 2. JWKS endpoint now returns 503 with Retry-After: 7.
+        let (status, head, _) = http_raw(srv.http_addr, "GET", &jwks_path, &[], b"").await;
+        assert_eq!(status, 503);
+        assert!(
+            head.to_ascii_lowercase().contains("retry-after: 7"),
+            "head={head}"
+        );
+
+        // 3. Clear faults via DELETE /faults -> JWKS returns 200 OK again.
+        let (status, _, _) = http_raw(srv.admin_addr, "DELETE", "/faults", &[], b"").await;
+        assert_eq!(status, 204);
+
+        let (status, _, _) = http_raw(srv.http_addr, "GET", &jwks_path, &[], b"").await;
+        assert_eq!(status, 200);
+
+        srv.stop().await;
+    });
+}
