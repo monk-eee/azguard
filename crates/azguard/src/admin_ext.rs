@@ -5,6 +5,7 @@
 //! - `POST /clock/set`, `/clock/advance`, `/clock/freeze`, `/clock/resume` — when `--test-clock`
 //!   is enabled.
 
+use crate::admin_directory::admin_directory_router;
 use crate::store::GuardStore;
 use crate::store_enterprise::RevocationSubject;
 use axum::Router;
@@ -12,14 +13,18 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use axum::routing::{get, post};
-use azguard_oidc::claims::{EntraClaims, IdentityType, TokenVersion, mint_rs256_jwt};
+use azguard_oidc::claims::{
+    EntraClaims, IdentityType, MAX_JWT_BYTES, TokenVersion, mint_rs256_jwt,
+};
+use azguard_oidc::keys::verify_rs256_jwk;
 use azuniverse_clock::{Clock, TestClock, parse_duration, parse_instant};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const MAX_ADMIN_BODY_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_ADMIN_BODY_BYTES: usize = 32 * 1024;
 const CONTENT_TYPE_JSON: &str = "application/json";
 
 /// Shared state for Azguard admin extension routes.
@@ -37,15 +42,20 @@ pub struct AdminExtState {
 /// Request body for `POST /admin/tokens/mint`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct AdminMintRequest {
-    #[serde(default)]
+    #[serde(default, alias = "tid")]
     pub tenant: Option<String>,
+    #[serde(alias = "aud")]
     pub audience: String,
     #[serde(default)]
     pub issuer_base_url: Option<String>,
     #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]
     pub oid: Option<String>,
+    #[serde(default)]
+    pub sub: Option<String>,
     #[serde(default)]
     pub idtyp: Option<IdentityType>,
     #[serde(default)]
@@ -77,12 +87,14 @@ pub struct AdminMintResponse {
     pub exp: i64,
 }
 
-/// Builds Azguard's admin extension router (`/admin/keys/rotate`, `/admin/tokens/mint`,
-/// `/admin/device/approve`, `/admin/device/deny`, `/clock/*`).
+/// Builds Azguard's admin extension router (`/admin/keys/*`, `/admin/tokens/*`,
+/// `/admin/directory`, `/admin/tenants|apps|users|assignments`, `/admin/device/*`, `/clock/*`).
 pub fn admin_ext_router(state: AdminExtState) -> Router {
+    let dir_router = admin_directory_router(state.clone());
     let mut router = Router::new()
         .route("/admin/keys/rotate", post(rotate_key))
         .route("/admin/tokens/mint", post(admin_mint_token))
+        .route("/admin/tokens/verify", post(admin_verify_token))
         .route("/admin/tokens/revoke", post(admin_revoke_token))
         .route("/admin/tokens/revocations", get(admin_list_revocations))
         .route("/admin/device/approve", post(admin_device_approve))
@@ -94,15 +106,21 @@ pub fn admin_ext_router(state: AdminExtState) -> Router {
             .route("/clock/freeze", post(clock_freeze))
             .route("/clock/resume", post(clock_resume));
     }
-    router.with_state(state)
+    router.with_state(state).merge(dir_router)
 }
 
 #[derive(Deserialize)]
 struct AdminRevokeRequest {
-    #[serde(default)]
+    #[serde(default, alias = "tid")]
     tenant: Option<String>,
-    subject_kind: RevocationSubject,
-    subject_id: String,
+    #[serde(default)]
+    subject_kind: Option<RevocationSubject>,
+    #[serde(default)]
+    subject_id: Option<String>,
+    #[serde(default)]
+    oid: Option<String>,
+    #[serde(default)]
+    sub: Option<String>,
     #[serde(default)]
     not_before_secs: Option<i64>,
     #[serde(default)]
@@ -125,10 +143,12 @@ async fn admin_revoke_token(State(state): State<AdminExtState>, body: Body) -> R
             );
         }
     };
-    if req.subject_id.trim().is_empty() {
+    let subject_kind = req.subject_kind.unwrap_or(RevocationSubject::Oid);
+    let subject_id = req.subject_id.or(req.oid).or(req.sub).unwrap_or_default();
+    if subject_id.trim().is_empty() {
         return json_response(
             StatusCode::BAD_REQUEST,
-            &json!({ "error": "subject_id must not be empty" }),
+            &json!({ "error": "subject_id, oid, or sub must not be empty" }),
         );
     }
     let tenant_sel = req.tenant.as_deref().unwrap_or("common");
@@ -145,8 +165,8 @@ async fn admin_revoke_token(State(state): State<AdminExtState>, body: Body) -> R
         .store
         .record_revocation(
             &tenant.tenant_id,
-            req.subject_kind,
-            &req.subject_id,
+            subject_kind,
+            subject_id.trim(),
             nbf,
             req.reason,
         )
@@ -158,6 +178,218 @@ async fn admin_revoke_token(State(state): State<AdminExtState>, body: Body) -> R
             &json!({ "error": err.to_string() }),
         ),
     }
+}
+
+#[derive(Deserialize)]
+struct AdminVerifyRequest {
+    token: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AdminVerifyResponse {
+    valid: bool,
+    signature_valid: bool,
+    clock_valid: bool,
+    revoked: bool,
+    reason: Option<String>,
+    kid: Option<String>,
+    header: Option<Value>,
+    claims: Option<Value>,
+}
+
+async fn admin_verify_token(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
+    let Ok(bytes) = to_bytes(body, MAX_ADMIN_BODY_BYTES).await else {
+        return json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({ "error": "request body exceeds 32 KiB limit" }),
+        );
+    };
+    let req: AdminVerifyRequest = match serde_json::from_slice(&bytes) {
+        Ok(r) => r,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": format!("invalid verify request JSON: {err}") }),
+            );
+        }
+    };
+
+    let token = req.token.trim();
+    if token.is_empty() || token.len() > MAX_JWT_BYTES {
+        return json_response(
+            StatusCode::OK,
+            &AdminVerifyResponse {
+                valid: false,
+                signature_valid: false,
+                clock_valid: false,
+                revoked: false,
+                reason: Some("malformed JWT: token length out of bounds".to_owned()),
+                kid: None,
+                header: None,
+                claims: None,
+            },
+        );
+    }
+
+    let mut parts = token.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return json_response(
+            StatusCode::OK,
+            &AdminVerifyResponse {
+                valid: false,
+                signature_valid: false,
+                clock_valid: false,
+                revoked: false,
+                reason: Some("malformed JWT: expected 3 dot-separated JWS segments".to_owned()),
+                kid: None,
+                header: None,
+                claims: None,
+            },
+        );
+    };
+
+    let header_val: Value = match URL_SAFE_NO_PAD
+        .decode(header_b64)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+    {
+        Some(v) => v,
+        None => {
+            return json_response(
+                StatusCode::OK,
+                &AdminVerifyResponse {
+                    valid: false,
+                    signature_valid: false,
+                    clock_valid: false,
+                    revoked: false,
+                    reason: Some("malformed JWT header".to_owned()),
+                    kid: None,
+                    header: None,
+                    claims: None,
+                },
+            );
+        }
+    };
+
+    let kid = header_val
+        .get("kid")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let alg = header_val.get("alg").and_then(Value::as_str);
+
+    let claims_val: Value = match URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+    {
+        Some(v) => v,
+        None => {
+            return json_response(
+                StatusCode::OK,
+                &AdminVerifyResponse {
+                    valid: false,
+                    signature_valid: false,
+                    clock_valid: false,
+                    revoked: false,
+                    reason: Some("malformed JWT payload".to_owned()),
+                    kid,
+                    header: Some(header_val),
+                    claims: None,
+                },
+            );
+        }
+    };
+
+    let entries = state.store.load_keys().await.unwrap_or_default();
+    let jwks: Vec<_> = entries.iter().map(|e| e.key.to_jwk(None)).collect();
+    let signing_input = format!("{header_b64}.{payload_b64}");
+
+    let (signature_valid, sig_reason) = if alg != Some("RS256") {
+        (
+            false,
+            Some("unsupported JWT algorithm (expected RS256)".to_owned()),
+        )
+    } else if let Ok(sig_bytes) = URL_SAFE_NO_PAD.decode(sig_b64) {
+        let matched = jwks.iter().any(|jwk| {
+            kid.as_deref().is_none_or(|k| jwk.kid == k)
+                && verify_rs256_jwk(jwk, signing_input.as_bytes(), &sig_bytes).is_ok()
+        });
+        if matched {
+            (true, None)
+        } else {
+            (
+                false,
+                Some("RS256 signature verification failed or signing key retired".to_owned()),
+            )
+        }
+    } else {
+        (false, Some("malformed base64url JWT signature".to_owned()))
+    };
+
+    let now = state.clock.now_millis() / 1000;
+    let exp = claims_val.get("exp").and_then(Value::as_i64);
+    let nbf = claims_val.get("nbf").and_then(Value::as_i64);
+    let (clock_valid, clock_reason) = match exp {
+        None => (false, Some("token is missing exp claim".to_owned())),
+        Some(e) if now > e => (false, Some("token expired".to_owned())),
+        Some(_) if nbf.is_some_and(|n| now < n) => {
+            (false, Some("token not yet valid (nbf)".to_owned()))
+        }
+        Some(_) => (true, None),
+    };
+
+    let tid = claims_val.get("tid").and_then(Value::as_str);
+    let oid = claims_val
+        .get("oid")
+        .and_then(Value::as_str)
+        .or_else(|| claims_val.get("sub").and_then(Value::as_str));
+    let appid = claims_val
+        .get("azp")
+        .and_then(Value::as_str)
+        .or_else(|| claims_val.get("appid").and_then(Value::as_str));
+    let uti = claims_val
+        .get("uti")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let iat = claims_val.get("iat").and_then(Value::as_i64).unwrap_or(0);
+
+    let revoked = match (tid, oid) {
+        (Some(t), Some(o)) => state
+            .store
+            .revocation_not_before(t, o, appid, uti, iat)
+            .await
+            .ok()
+            .flatten()
+            .is_some(),
+        _ => false,
+    };
+
+    let valid = signature_valid && clock_valid && !revoked;
+    let reason = if let Some(r) = sig_reason {
+        Some(r)
+    } else if let Some(r) = clock_reason {
+        Some(r)
+    } else if revoked {
+        Some("token revoked by CAE policy".to_owned())
+    } else {
+        None
+    };
+
+    json_response(
+        StatusCode::OK,
+        &AdminVerifyResponse {
+            valid,
+            signature_valid,
+            clock_valid,
+            revoked,
+            reason,
+            kid,
+            header: Some(header_val),
+            claims: Some(claims_val),
+        },
+    )
 }
 
 async fn admin_list_revocations(State(state): State<AdminExtState>) -> Response<Body> {
@@ -342,14 +574,36 @@ async fn admin_mint_token(
     };
     let resolved_base = resolve_mint_issuer_base(&state, &headers, req.issuer_base_url.as_deref());
     let base = resolved_base.trim_end_matches('/');
-    let iss = match version {
-        TokenVersion::V2 => format!("{base}/{}/v2.0", tenant.tenant_id),
-        TokenVersion::V1 => format!("{base}/{}/", tenant.tenant_id),
-    };
+    let iss = req
+        .issuer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || match version {
+                TokenVersion::V2 => format!("{base}/{}/v2.0", tenant.tenant_id),
+                TokenVersion::V1 => format!("{base}/{}/", tenant.tenant_id),
+            },
+            str::to_owned,
+        );
     let now = state.clock.now_millis() / 1000;
     let ttl = req.ttl_secs.unwrap_or(tenant.access_token_ttl_secs).max(1);
     let exp = now + ttl;
-    let oid = req.oid.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let sub_override = req
+        .sub
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let oid = req
+        .oid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| sub_override.clone())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let sub = sub_override.unwrap_or_else(|| oid.clone());
     let caller_id = req.client_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let idtyp = req.idtyp.unwrap_or_else(|| {
         if req.upn.is_some() || req.scp.is_some() {
@@ -367,7 +621,7 @@ async fn admin_mint_token(
         exp,
         tid: tenant.tenant_id.clone(),
         oid: oid.clone(),
-        sub: oid.clone(),
+        sub,
         azp: Some(caller_id.clone()),
         azpacr: Some("1".to_owned()),
         appid: Some(caller_id),
@@ -530,7 +784,10 @@ fn strip_port(host_header: &str) -> &str {
         .map_or(host_header, |(host, _)| host)
 }
 
-fn json_response<T: serde::Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+pub(crate) fn json_response<T: serde::Serialize>(
+    status: StatusCode,
+    payload: &T,
+) -> Response<Body> {
     let bytes = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
     Response::builder()
         .status(status)

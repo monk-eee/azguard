@@ -1,0 +1,456 @@
+//! Real-socket integration tests for Admin Directory CRUD, signing key lifecycle,
+//! `/admin/tokens/verify`, `/admin/device/pending`, and mint/revoke aliases.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use azguard::seed::apply_seed_str;
+use azguard::{RunningServer, ServerOptions, start_server};
+use azguard_oidc::oauth::DeviceAuthorizationResponse;
+use azuniverse_clock::{Clock, TestClock};
+use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
+use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults};
+use clap::Parser;
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+
+const DIR_SEED: &str = r#"
+[[tenants]]
+id = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+name = "contoso-local"
+domain = "contoso.local"
+access_token_ttl = "PT1H"
+
+[[apps]]
+tenant = "contoso-local"
+client_id = "4b747966-149a-46f6-9002-10d31530f106"
+object_id = "11111111-1111-4111-8111-111111111111"
+display_name = "orders-api"
+identifier_uris = ["api://4b747966-149a-46f6-9002-10d31530f106"]
+client_secret = "super-secret-must-never-leak"
+app_roles = ["Orders.Read", "Orders.Write"]
+
+[[users]]
+tenant = "contoso-local"
+oid = "33333333-3333-4333-8333-333333333333"
+upn = "alice@contoso.local"
+name = "Alice Local"
+email = "alice@contoso.local"
+groups = ["grp-eng", "grp-ops"]
+"#;
+
+const TID: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+const ORDERS_API: &str = "4b747966-149a-46f6-9002-10d31530f106";
+const ALICE_OID: &str = "33333333-3333-4333-8333-333333333333";
+
+#[derive(Parser)]
+struct DummyCli {
+    #[command(flatten)]
+    runtime: RuntimeArgs,
+}
+
+fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
+    disable_seismograph_recording();
+    let boot = BootOptions::new("azguard-admin-dir-test");
+    block_on_with(&boot, move |_| fut).expect("arty boot");
+}
+
+async fn start_dir_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) {
+    let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
+    let runtime = cli
+        .runtime
+        .resolve(&RuntimeDefaults {
+            admin_port: 0,
+            location: std::path::PathBuf::from("./data"),
+        })
+        .expect("runtime");
+    let test_clock = Arc::new(TestClock::frozen(
+        SystemTime::UNIX_EPOCH + Duration::from_secs(frozen_secs),
+    ));
+    let clock: Arc<dyn Clock> = test_clock.clone();
+    let opts = ServerOptions {
+        runtime,
+        port: 0,
+        public_url: None,
+        tls: None,
+        tls_hosts: Vec::new(),
+        managed_identity: true,
+        managed_identity_secret: Some("test-mi-secret".to_owned()),
+        managed_identity_roles: Vec::new(),
+        graph_shim: true,
+        allow_remote_admin_mint: false,
+        host_admin_url: None,
+        shutdown_on_stdin_eof: false,
+    };
+    let srv = start_server(&opts, clock, Some(test_clock.clone()))
+        .await
+        .expect("start");
+    apply_seed_str(&srv.store, DIR_SEED).await.expect("seed");
+    (srv, test_clock)
+}
+
+async fn http_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if !body.is_empty() {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.expect("write head");
+    if !body.is_empty() {
+        stream.write_all(body).await.expect("write body");
+    }
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    let text = String::from_utf8(raw).expect("utf8");
+    let (head, resp_body) = text.split_once("\r\n\r\n").expect("framing");
+    let status: u16 = head
+        .lines()
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .expect("code")
+        .parse()
+        .expect("u16");
+    (status, head.to_owned(), resp_body.to_owned())
+}
+
+async fn mint_token(admin_addr: SocketAddr, payload: Value) -> String {
+    let body = serde_json::to_vec(&payload).expect("json");
+    let (status, _, resp) = http_raw(
+        admin_addr,
+        "POST",
+        "/admin/tokens/mint",
+        &[("Content-Type", "application/json")],
+        &body,
+    )
+    .await;
+    assert_eq!(status, 200, "mint failed: {resp}");
+    let parsed: Value = serde_json::from_str(&resp).expect("mint json");
+    parsed["access_token"].as_str().expect("token").to_owned()
+}
+
+#[test]
+fn admin_directory_crud_key_lifecycle_verify_and_aliases() {
+    boot_test(async {
+        let (srv, clock) = start_dir_server(1_770_000_000).await;
+
+        // 1. /admin/directory and /admin/personas omit client_secret & expose has_client_secret.
+        for path in ["/admin/directory", "/admin/personas"] {
+            let (status, _, body) = http_raw(srv.admin_addr, "GET", path, &[], b"").await;
+            assert_eq!(status, 200, "{path} -> {body}");
+            assert!(
+                !body.contains("super-secret-must-never-leak"),
+                "client_secret leaked on {path}"
+            );
+            let dir: Value = serde_json::from_str(&body).expect("dir");
+            let orders = dir["apps"]
+                .as_array()
+                .expect("apps")
+                .iter()
+                .find(|a| a["client_id"] == ORDERS_API)
+                .expect("orders");
+            assert_eq!(orders["has_client_secret"], true);
+            assert!(orders.get("client_secret").is_none());
+        }
+
+        // 2. Directory CRUD: tenant, app, user, assignment create/list/delete.
+        let new_tenant_body = serde_json::to_vec(&json!({
+            "name": "fabrikam-local",
+            "domain": "fabrikam.local"
+        }))
+        .expect("json");
+        let (status, _, body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tenants",
+            &[("Content-Type", "application/json")],
+            &new_tenant_body,
+        )
+        .await;
+        assert_eq!(status, 201, "create tenant: {body}");
+        let created_tenant: Value = serde_json::from_str(&body).expect("tenant");
+        let fab_tid = created_tenant["tenant_id"]
+            .as_str()
+            .expect("tid")
+            .to_owned();
+
+        let new_app_body = serde_json::to_vec(&json!({
+            "tenant": fab_tid,
+            "display_name": "billing-api",
+            "client_secret": "billing-secret-never-exposed",
+            "app_roles": ["Billing.Admin"]
+        }))
+        .expect("json");
+        let (status, _, body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/apps",
+            &[("Content-Type", "application/json")],
+            &new_app_body,
+        )
+        .await;
+        assert_eq!(status, 201, "create app: {body}");
+        assert!(!body.contains("billing-secret-never-exposed"));
+        let created_app: Value = serde_json::from_str(&body).expect("app");
+        let billing_cid = created_app["client_id"].as_str().expect("cid").to_owned();
+        assert_eq!(created_app["has_client_secret"], true);
+
+        let new_user_body = serde_json::to_vec(&json!({
+            "tenant": fab_tid,
+            "upn": "carol@fabrikam.local",
+            "name": "Carol Admin",
+            "groups": ["grp-billing"]
+        }))
+        .expect("json");
+        let (status, _, body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/users",
+            &[("Content-Type", "application/json")],
+            &new_user_body,
+        )
+        .await;
+        assert_eq!(status, 201, "create user: {body}");
+        let created_user: Value = serde_json::from_str(&body).expect("user");
+        let carol_oid = created_user["oid"].as_str().expect("oid").to_owned();
+
+        let new_assign_body = serde_json::to_vec(&json!({
+            "tenant": fab_tid,
+            "resource": billing_cid,
+            "principal": carol_oid,
+            "roles": ["Billing.Admin"]
+        }))
+        .expect("json");
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/assignments",
+            &[("Content-Type", "application/json")],
+            &new_assign_body,
+        )
+        .await;
+        assert_eq!(status, 201);
+
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "DELETE",
+            &format!(
+                "/admin/assignments?tenant={fab_tid}&resource={billing_cid}&principal={carol_oid}"
+            ),
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(status, 200);
+
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "DELETE",
+            &format!("/admin/users/{carol_oid}?tenant={fab_tid}"),
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(status, 200);
+
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "DELETE",
+            &format!("/admin/apps/{billing_cid}?tenant={fab_tid}"),
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(status, 200);
+
+        // 3. Pending device codes endpoint never leaks device_code or device_code_hash.
+        let dc_form = format!("client_id={ORDERS_API}&scope=openid");
+        let (status, _, dc_body) = http_raw(
+            srv.http_addr,
+            "POST",
+            &format!("/{TID}/oauth2/v2.0/devicecode"),
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            dc_form.as_bytes(),
+        )
+        .await;
+        assert_eq!(status, 200, "dc={dc_body}");
+        let dc: DeviceAuthorizationResponse = serde_json::from_str(&dc_body).expect("dc");
+
+        let (status, _, pending_body) =
+            http_raw(srv.admin_addr, "GET", "/admin/device/pending", &[], b"").await;
+        assert_eq!(status, 200);
+        assert!(!pending_body.contains(&dc.device_code));
+        assert!(!pending_body.contains("device_code_hash"));
+        let pending: Value = serde_json::from_str(&pending_body).expect("pending");
+        let list = pending["pending_device_codes"].as_array().expect("arr");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["user_code"], dc.user_code);
+
+        // 4. Key lifecycle: GET /admin/keys, 409 on active key, rotate, 200 on retired key.
+        let (status, _, keys_body) = http_raw(srv.admin_addr, "GET", "/admin/keys", &[], b"").await;
+        assert_eq!(status, 200);
+        let keys: Value = serde_json::from_str(&keys_body).expect("keys");
+        let orig_kid = keys["keys"][0]["kid"].as_str().expect("kid").to_owned();
+        assert_eq!(keys["keys"][0]["state"], "active");
+
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "DELETE",
+            &format!("/admin/keys/{orig_kid}"),
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(status, 409);
+
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "DELETE",
+            "/admin/keys/no-such-kid",
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(status, 404);
+
+        // Mint token T1 using aud/tid/sub aliases before rotation.
+        let t1 = mint_token(
+            srv.admin_addr,
+            json!({ "aud": ORDERS_API, "tid": TID, "sub": ALICE_OID }),
+        )
+        .await;
+
+        // Verify T1 is valid before rotation/retirement.
+        let (status, _, v_body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/verify",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&json!({ "token": t1 })).expect("json"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_str(&v_body).expect("v");
+        assert_eq!(v["valid"], true);
+        assert_eq!(v["signature_valid"], true);
+        assert_eq!(v["clock_valid"], true);
+        assert_eq!(v["revoked"], false);
+        assert_eq!(v["kid"], orig_kid);
+
+        // Malformed and tampered tokens return 200 with valid: false (never 500!).
+        let (status, _, bad_body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/verify",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&json!({ "token": "not-a-jwt" })).expect("json"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let bad: Value = serde_json::from_str(&bad_body).expect("bad");
+        assert_eq!(bad["valid"], false);
+
+        let mut tampered = t1.clone();
+        tampered.pop();
+        tampered.push(if t1.ends_with('A') { 'B' } else { 'A' });
+        let (status, _, tamp_body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/verify",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&json!({ "token": tampered })).expect("json"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let tamp: Value = serde_json::from_str(&tamp_body).expect("tamp");
+        assert_eq!(tamp["valid"], false);
+        assert_eq!(tamp["signature_valid"], false);
+
+        // Rotate key -> delete retired key -> T1 is now rejected!
+        let (status, _, _) = http_raw(srv.admin_addr, "POST", "/admin/keys/rotate", &[], b"").await;
+        assert_eq!(status, 200);
+        let (status, _, del_body) = http_raw(
+            srv.admin_addr,
+            "DELETE",
+            &format!("/admin/keys/{orig_kid}"),
+            &[],
+            b"",
+        )
+        .await;
+        assert_eq!(status, 200, "delete retired: {del_body}");
+
+        let (status, _, after_retire) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/verify",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&json!({ "token": t1 })).expect("json"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let ar: Value = serde_json::from_str(&after_retire).expect("ar");
+        assert_eq!(ar["valid"], false);
+        assert_eq!(ar["signature_valid"], false);
+
+        // 5. Verify CAE revocation + TestClock expiry through /admin/tokens/verify.
+        let t2 = mint_token(
+            srv.admin_addr,
+            json!({ "aud": ORDERS_API, "tid": TID, "sub": ALICE_OID }),
+        )
+        .await;
+        clock.advance(Duration::from_secs(10));
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/revoke",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&json!({ "sub": ALICE_OID })).expect("json"),
+        )
+        .await;
+        assert_eq!(status, 201);
+
+        let (status, _, rev_body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/verify",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&json!({ "token": t2 })).expect("json"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let rv: Value = serde_json::from_str(&rev_body).expect("rv");
+        assert_eq!(rv["valid"], false);
+        assert_eq!(rv["signature_valid"], true);
+        assert_eq!(rv["clock_valid"], true);
+        assert_eq!(rv["revoked"], true);
+
+        clock.advance(Duration::from_secs(4000));
+        let (status, _, exp_body) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/verify",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&json!({ "token": t2 })).expect("json"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let ev: Value = serde_json::from_str(&exp_body).expect("ev");
+        assert_eq!(ev["valid"], false);
+        assert_eq!(ev["clock_valid"], false);
+
+        srv.stop().await;
+    });
+}

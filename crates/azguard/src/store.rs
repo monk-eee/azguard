@@ -5,6 +5,7 @@ use azuniverse_clock::Clock;
 use azuniverse_store::anyspawn::Spawner;
 use azuniverse_store::rusqlite::{OptionalExtension as _, params};
 use azuniverse_store::{Location, Migration, Schema, Store, StoreError, StoreOptions};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Default local development tenant GUID (standard Entra GUID shape, local-only).
@@ -131,10 +132,16 @@ CREATE INDEX idx_revocations_lookup
     ON revocations (tenant_id, subject_kind, subject_id);
 ";
 
+const MIGRATION_V4: &str = r"
+ALTER TABLE applications ADD COLUMN federated_subjects_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE applications ADD COLUMN federated_issuers_json TEXT NOT NULL DEFAULT '[]';
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration::sql(1, MIGRATION_V1),
     Migration::sql(2, MIGRATION_V2),
     Migration::sql(3, MIGRATION_V3),
+    Migration::sql(4, MIGRATION_V4),
 ];
 
 /// SQLite schema definition for Azguard (`azguard doctor` and `GuardStore::open`).
@@ -145,7 +152,7 @@ pub const GUARD_SCHEMA: Schema = Schema {
 };
 
 /// Persisted tenant configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantRecord {
     pub tenant_id: String,
     pub name: String,
@@ -169,6 +176,8 @@ pub struct ApplicationRecord {
     pub managed_identity: bool,
     pub app_roles: Vec<String>,
     pub scopes: Vec<String>,
+    pub federated_subjects: Vec<String>,
+    pub federated_issuers: Vec<String>,
 }
 
 impl std::fmt::Debug for ApplicationRecord {
@@ -188,7 +197,7 @@ impl std::fmt::Debug for ApplicationRecord {
 }
 
 /// Persisted synthetic user persona.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserRecord {
     pub tenant_id: String,
     pub oid: String,
@@ -199,7 +208,7 @@ pub struct UserRecord {
 }
 
 /// Persisted role and scope assignment granting `principal_oid` access to `resource_client_id`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssignmentRecord {
     pub tenant_id: String,
     pub resource_client_id: String,
@@ -502,6 +511,10 @@ impl GuardStore {
             serde_json::to_string(&a.redirect_uris).unwrap_or_else(|_| "[]".into());
         let roles_json = serde_json::to_string(&a.app_roles).unwrap_or_else(|_| "[]".into());
         let scopes_json = serde_json::to_string(&a.scopes).unwrap_or_else(|_| "[]".into());
+        let fed_subjects_json =
+            serde_json::to_string(&a.federated_subjects).unwrap_or_else(|_| "[]".into());
+        let fed_issuers_json =
+            serde_json::to_string(&a.federated_issuers).unwrap_or_else(|_| "[]".into());
         let ver: i64 = match a.access_token_version {
             TokenVersion::V1 => 1,
             TokenVersion::V2 => 2,
@@ -513,8 +526,9 @@ impl GuardStore {
                     "INSERT INTO applications (
                         tenant_id, client_id, object_id, display_name, identifier_uris_json,
                         access_token_version, client_secret, managed_identity, app_roles_json,
-                        scopes_json, redirect_uris_json
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                        scopes_json, redirect_uris_json, federated_subjects_json,
+                        federated_issuers_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(tenant_id, client_id) DO UPDATE SET
                         object_id = excluded.object_id,
                         display_name = excluded.display_name,
@@ -524,7 +538,9 @@ impl GuardStore {
                         managed_identity = excluded.managed_identity,
                         app_roles_json = excluded.app_roles_json,
                         scopes_json = excluded.scopes_json,
-                        redirect_uris_json = excluded.redirect_uris_json",
+                        redirect_uris_json = excluded.redirect_uris_json,
+                        federated_subjects_json = excluded.federated_subjects_json,
+                        federated_issuers_json = excluded.federated_issuers_json",
                     params![
                         a.tenant_id,
                         a.client_id,
@@ -537,6 +553,8 @@ impl GuardStore {
                         roles_json,
                         scopes_json,
                         redirects_json,
+                        fed_subjects_json,
+                        fed_issuers_json,
                     ],
                 )?;
                 Ok(())
@@ -584,7 +602,8 @@ impl GuardStore {
                 let mut stmt = tx.prepare(
                     "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
                             access_token_version, client_secret, managed_identity, app_roles_json,
-                            scopes_json, redirect_uris_json
+                            scopes_json, redirect_uris_json, federated_subjects_json,
+                            federated_issuers_json
                      FROM applications WHERE tenant_id = ?1 ORDER BY rowid ASC",
                 )?;
                 let mapped = stmt.query_map(params![tid], map_app_row)?;
@@ -615,7 +634,8 @@ impl GuardStore {
                         .query_row(
                             "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
                                     access_token_version, client_secret, managed_identity, app_roles_json,
-                                    scopes_json, redirect_uris_json
+                                    scopes_json, redirect_uris_json, federated_subjects_json,
+                                    federated_issuers_json
                              FROM applications
                              WHERE managed_identity = 1 AND (lower(client_id) = lower(?1) OR lower(object_id) = lower(?1))
                              LIMIT 1",
@@ -627,7 +647,8 @@ impl GuardStore {
                         .query_row(
                             "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
                                     access_token_version, client_secret, managed_identity, app_roles_json,
-                                    scopes_json, redirect_uris_json
+                                    scopes_json, redirect_uris_json, federated_subjects_json,
+                                    federated_issuers_json
                              FROM applications WHERE managed_identity = 1 ORDER BY rowid ASC LIMIT 1",
                             [],
                             map_app_row,
@@ -776,7 +797,7 @@ fn map_tenant_row(
     })
 }
 
-fn map_app_row(
+pub(crate) fn map_app_row(
     row: &azuniverse_store::rusqlite::Row<'_>,
 ) -> azuniverse_store::rusqlite::Result<ApplicationRecord> {
     let uris_json: String = row.get(4)?;
@@ -785,6 +806,8 @@ fn map_app_row(
     let roles_json: String = row.get(8)?;
     let scopes_json: String = row.get(9)?;
     let redirects_json: String = row.get(10)?;
+    let fed_subjects_json: String = row.get(11)?;
+    let fed_issuers_json: String = row.get(12)?;
     Ok(ApplicationRecord {
         tenant_id: row.get(0)?,
         client_id: row.get(1)?,
@@ -801,10 +824,12 @@ fn map_app_row(
         managed_identity: mi != 0,
         app_roles: serde_json::from_str(&roles_json).unwrap_or_default(),
         scopes: serde_json::from_str(&scopes_json).unwrap_or_default(),
+        federated_subjects: serde_json::from_str(&fed_subjects_json).unwrap_or_default(),
+        federated_issuers: serde_json::from_str(&fed_issuers_json).unwrap_or_default(),
     })
 }
 
-fn map_user_row(
+pub(crate) fn map_user_row(
     row: &azuniverse_store::rusqlite::Row<'_>,
 ) -> azuniverse_store::rusqlite::Result<UserRecord> {
     let groups_json: String = row.get(5)?;

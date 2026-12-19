@@ -40,7 +40,7 @@ impl OpenIdConfiguration {
             device_authorization_endpoint: format!("{base}/{tenant_id}/oauth2/v2.0/devicecode"),
             jwks_uri: format!("{base}/{tenant_id}/discovery/v2.0/keys"),
             end_session_endpoint: format!("{base}/{tenant_id}/oauth2/v2.0/logout"),
-            userinfo_endpoint: format!("{base}/oidc/userinfo"),
+            userinfo_endpoint: format!("{base}/{tenant_id}/oidc/userinfo"),
             token_endpoint_auth_methods_supported: vec![
                 "client_secret_post".to_owned(),
                 "private_key_jwt".to_owned(),
@@ -147,5 +147,28 @@ impl InstanceDiscoveryResponse {
                 aliases: vec![host.to_owned()],
             }],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_includes_tenant_scoped_userinfo_endpoint() {
+        let tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+        let v2 = OpenIdConfiguration::v2("http://127.0.0.1:10050/", tid);
+        assert_eq!(
+            v2.userinfo_endpoint,
+            format!("http://127.0.0.1:10050/{tid}/oidc/userinfo")
+        );
+        assert_eq!(v2.issuer, format!("http://127.0.0.1:10050/{tid}/v2.0"));
+
+        let v1 = OpenIdConfiguration::v1("http://127.0.0.1:10050", tid);
+        assert_eq!(
+            v1.userinfo_endpoint,
+            format!("http://127.0.0.1:10050/{tid}/oidc/userinfo")
+        );
+        assert_eq!(v1.issuer, format!("http://127.0.0.1:10050/{tid}/"));
     }
 }
