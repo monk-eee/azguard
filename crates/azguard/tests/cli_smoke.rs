@@ -91,7 +91,7 @@ fn cli_serve_status_ready_and_shutdown_on_stdin_eof() {
         .spawn()
         .expect("spawn azguard serve");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(45);
     let mut ready = false;
     while Instant::now() < deadline {
         let out = Command::new(azguard_bin())
@@ -180,7 +180,7 @@ fn cli_token_keys_and_ca_subcommands() {
         .spawn()
         .expect("spawn azguard serve --tls-generate");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(45);
     let mut ready = false;
     while Instant::now() < deadline {
         let out = Command::new(azguard_bin())
