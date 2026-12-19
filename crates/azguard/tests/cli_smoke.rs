@@ -157,7 +157,8 @@ fn cli_token_keys_and_ca_subcommands() {
 
     // 2. End-to-end execution against a live TLS-enabled server.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let loc = tmp.path().to_str().expect("utf8");
+    let loc_path = std::fs::canonicalize(tmp.path()).expect("canonicalize tmp");
+    let loc = loc_path.to_str().expect("utf8");
     let entra_port = free_port();
     let admin_port = free_port();
     let admin_port_str = admin_port.to_string();
@@ -176,13 +177,16 @@ fn cli_token_keys_and_ca_subcommands() {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn azguard serve --tls-generate");
 
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut ready = false;
     while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
         let out = Command::new(azguard_bin())
             .args(["--admin-port", &admin_port_str, "status", "--ready"])
             .output()
