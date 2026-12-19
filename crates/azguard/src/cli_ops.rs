@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
-const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ADMIN_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Arguments for `azguard token mint`.
