@@ -105,6 +105,42 @@
       "operation": "POST /admin/tokens/revoke + CAE insufficient_claims challenge",
       "state": "compatible",
       "evidence": ["integration:group_overage_graph_shim_and_cae_revocation"]
+    },
+    {
+      "plane": "oidc-userinfo",
+      "operation": "GET/POST /{tenant}/oidc/userinfo + /oidc/userinfo (RS256 + TestClock + CAE)",
+      "state": "compatible",
+      "evidence": ["integration:oidc_userinfo_and_cae_revocation"]
+    },
+    {
+      "plane": "managed-identity",
+      "operation": "GET /metadata/identity/oauth2/token (IMDS Metadata: true, api-version=2018-02-01/2019-08-01, client_id/object_id/mi_res_id)",
+      "state": "compatible",
+      "evidence": ["integration:imds_managed_identity_and_selectors"]
+    },
+    {
+      "plane": "oauth2-token",
+      "operation": "POST /{tenant}/oauth2/v2.0/token (Workload Identity Federation client_assertion api://AzureADTokenExchange)",
+      "state": "compatible",
+      "evidence": ["integration:workload_identity_federation_and_negative_cases"]
+    },
+    {
+      "plane": "graph-shim",
+      "operation": "GET /v1.0/users, /v1.0/users/{id}, POST /v1.0/users/{id}/checkMemberGroups, /v1.0/groups, /v1.0/groups/{id}/members, /v1.0/applications, /v1.0/servicePrincipals, /v1.0/organization",
+      "state": "compatible",
+      "evidence": ["integration:expanded_graph_shim_directory_endpoints"]
+    },
+    {
+      "plane": "admin-testing",
+      "operation": "Admin Directory CRUD (/admin/directory, /admin/tenants|apps|users|assignments), GET/DELETE /admin/keys/{kid}, POST /admin/tokens/verify, GET /admin/device/pending",
+      "state": "compatible",
+      "evidence": ["integration:admin_directory_crud_key_lifecycle_verify_and_aliases"]
+    },
+    {
+      "plane": "cli",
+      "operation": "azguard token mint, azguard token federated, azguard keys rotate, azguard ca export",
+      "state": "compatible",
+      "evidence": ["cli_smoke:cli_token_keys_and_ca_subcommands"]
     }
   ]
 }

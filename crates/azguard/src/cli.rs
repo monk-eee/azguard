@@ -1,17 +1,23 @@
 //! `azguard` command-line interface built directly on `azuniverse-runtime`.
 
+use crate::cli_ops::{
+    TokenFederatedOptions, TokenMintOptions, run_ca_export, run_keys_rotate, run_token_federated,
+    run_token_mint,
+};
 use crate::conformance;
 use crate::store::{DEFAULT_TENANT_ID, GUARD_SCHEMA};
 use crate::{
     DEFAULT_ADMIN_PORT, DEFAULT_MANAGED_IDENTITY_SECRET, DEFAULT_PORT, ServerOptions, run_serve,
 };
+use azguard_oidc::claims::IdentityType;
+use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
     ConformanceCommand, ConformanceFormat, RuntimeArgs, RuntimeDefaults, admin_get, init_logging,
     validate_bind_safety,
 };
 use azuniverse_store::{DiskLayout, inspect, require_directory};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use ohno::{AppError, IntoAppError as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -42,11 +48,124 @@ enum Command {
     Reset(ResetCmd),
     /// Print ready-to-use local Entra / Managed Identity environment variables.
     Env(EnvCmd),
+    /// Mint Entra access tokens or federated OIDC assertions via a running Azguard admin server.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+    /// Manage signing keys on a running Azguard instance.
+    Keys {
+        #[command(subcommand)]
+        command: KeysCommand,
+    },
+    /// Export the public local development CA certificate created by `--tls-generate`.
+    Ca {
+        #[command(subcommand)]
+        command: CaCommand,
+    },
     /// Export the canonical Azguard conformance manifest (`json` or `markdown`).
     Conformance {
         #[command(subcommand)]
         command: ConformanceCommand,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum TokenCommand {
+    /// Mint a signed RS256 Entra token via `POST /admin/tokens/mint`.
+    Mint(TokenMintCmd),
+    /// Mint a signed RS256 Workload Identity federated assertion (for `AZURE_FEDERATED_TOKEN_FILE`).
+    Federated(TokenFederatedCmd),
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliIdentityType {
+    App,
+    User,
+}
+
+impl From<CliIdentityType> for IdentityType {
+    fn from(value: CliIdentityType) -> Self {
+        match value {
+            CliIdentityType::App => Self::App,
+            CliIdentityType::User => Self::User,
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+struct TokenMintCmd {
+    /// Target audience (`aud` claim, e.g. resource client ID or `api://<guid>`).
+    #[arg(long, value_name = "AUD")]
+    audience: String,
+    /// Tenant GUID, name, or domain (defaults to the first/default tenant).
+    #[arg(long, value_name = "TENANT")]
+    tenant: Option<String>,
+    /// Application or user roles to include in the `roles` claim (repeatable or comma-separated).
+    #[arg(long = "roles", value_name = "ROLE", value_delimiter = ',')]
+    roles: Vec<String>,
+    /// Delegated scope string (`scp` claim).
+    #[arg(long, value_name = "SCOPE")]
+    scp: Option<String>,
+    /// User Principal Name (`upn` / `preferred_username` claim).
+    #[arg(long, value_name = "UPN")]
+    upn: Option<String>,
+    /// Object ID (`oid` / `sub` claim).
+    #[arg(long, value_name = "OID")]
+    oid: Option<String>,
+    /// Token identity type (`app` or `user`).
+    #[arg(long, value_enum)]
+    idtyp: Option<CliIdentityType>,
+    /// Token lifetime in seconds.
+    #[arg(long, value_name = "SECS")]
+    ttl: Option<i64>,
+    /// Output full JSON response instead of the raw JWT string.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct TokenFederatedCmd {
+    /// Federated workload subject (`sub` claim, e.g. `system:serviceaccount:default:my-sa`).
+    #[arg(long, value_name = "SUB")]
+    subject: String,
+    /// Target audience (`aud` claim, defaults to `api://AzureADTokenExchange`).
+    #[arg(long, value_name = "AUD", default_value = WORKLOAD_IDENTITY_AUDIENCE)]
+    audience: String,
+    /// Optional explicit OIDC issuer URL (`iss` claim).
+    #[arg(long, value_name = "URL")]
+    issuer: Option<String>,
+    /// Tenant GUID, name, or domain (defaults to the first/default tenant).
+    #[arg(long, value_name = "TENANT")]
+    tenant: Option<String>,
+    /// Token lifetime in seconds.
+    #[arg(long, value_name = "SECS")]
+    ttl: Option<i64>,
+    /// Optional file path to write the assertion atomically (for `AZURE_FEDERATED_TOKEN_FILE`).
+    #[arg(long, value_name = "PATH")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum KeysCommand {
+    /// Rotate the active RSA-2048 signing key via `POST /admin/keys/rotate`.
+    Rotate,
+}
+
+#[derive(Subcommand, Debug)]
+enum CaCommand {
+    /// Export ONLY the public CA certificate PEM generated under `--location` (refuses overwrite).
+    Export(CaExportCmd),
+}
+
+#[derive(Args, Debug)]
+struct CaExportCmd {
+    /// Output format (only `pem` is supported).
+    #[arg(long, default_value = "pem", value_name = "FORMAT")]
+    format: String,
+    /// Destination file path (refuses to overwrite an existing file).
+    #[arg(long, value_name = "PATH")]
+    output: PathBuf,
 }
 
 #[derive(Args, Debug)]
@@ -271,6 +390,41 @@ fn run() -> Result<(), AppError> {
             println!("export AZGUARD_ADMIN_URL=\"http://{}\"", runtime.admin_addr);
             Ok(())
         }
+        Command::Token { command } => match command {
+            TokenCommand::Mint(cmd) => run_token_mint(
+                runtime.admin_addr,
+                &TokenMintOptions {
+                    audience: cmd.audience,
+                    tenant: cmd.tenant,
+                    roles: cmd.roles,
+                    scp: cmd.scp,
+                    upn: cmd.upn,
+                    oid: cmd.oid,
+                    idtyp: cmd.idtyp.map(Into::into),
+                    ttl: cmd.ttl,
+                    json: cmd.json,
+                },
+            ),
+            TokenCommand::Federated(cmd) => run_token_federated(
+                runtime.admin_addr,
+                &TokenFederatedOptions {
+                    subject: cmd.subject,
+                    audience: cmd.audience,
+                    issuer: cmd.issuer,
+                    tenant: cmd.tenant,
+                    ttl: cmd.ttl,
+                    out: cmd.out,
+                },
+            ),
+        },
+        Command::Keys { command } => match command {
+            KeysCommand::Rotate => run_keys_rotate(runtime.admin_addr),
+        },
+        Command::Ca { command } => match command {
+            CaCommand::Export(cmd) => {
+                run_ca_export(runtime.location.as_deref(), &cmd.format, &cmd.output)
+            }
+        },
         Command::Conformance { command } => match command {
             ConformanceCommand::Export { format } => {
                 let rendered = match format {

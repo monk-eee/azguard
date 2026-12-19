@@ -59,6 +59,10 @@ pub struct AppSeed {
     pub app_roles: Vec<String>,
     #[serde(default)]
     pub scopes: Vec<String>,
+    #[serde(default)]
+    pub federated_subjects: Vec<String>,
+    #[serde(default)]
+    pub federated_issuers: Vec<String>,
 }
 
 /// One `[[users]]` entry in `azguard.toml`.
@@ -195,6 +199,8 @@ pub async fn apply_seed_document(
                 managed_identity: a.managed_identity,
                 app_roles: a.app_roles.clone(),
                 scopes: a.scopes.clone(),
+                federated_subjects: a.federated_subjects.clone(),
+                federated_issuers: a.federated_issuers.clone(),
             })
             .await
             .into_app_err("failed to persist seeded application")?;

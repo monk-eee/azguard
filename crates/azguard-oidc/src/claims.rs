@@ -309,7 +309,24 @@ pub fn mint_rs256_jwt(key: &RsaSigningKey, claims: &EntraClaims) -> Result<Minte
     Ok(MintedJwt { token, audit })
 }
 
-/// Verifies an `RS256` compact JWT against a set of public [`RsaJwk`]s.
+/// Standard OpenID Connect UserInfo response (`/{tenant}/oidc/userinfo`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserInfoResponse {
+    pub sub: String,
+    pub oid: String,
+    pub tid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upn: Option<String>,
+}
+
+/// Verifies an `RS256` compact JWT against a set of public [`RsaJwk`]s and returns the raw
+/// decoded JSON payload alongside the verified [`JwtHeader`].
 ///
 /// Enforces `alg == "RS256"` and rejects `none`, symmetric, or mismatched algorithms.
 ///
@@ -317,10 +334,10 @@ pub fn mint_rs256_jwt(key: &RsaSigningKey, claims: &EntraClaims) -> Result<Minte
 ///
 /// Returns [`OidcError`] if the token is malformed, exceeds [`MAX_JWT_BYTES`], or fails signature
 /// verification.
-pub fn verify_rs256_jwt(
+pub fn verify_rs256_raw(
     token: &str,
     keys: &[&RsaJwk],
-) -> Result<(JwtHeader, EntraClaims), OidcError> {
+) -> Result<(JwtHeader, serde_json::Value), OidcError> {
     if token.is_empty() || token.len() > MAX_JWT_BYTES {
         return Err(OidcError::MalformedJwt("token length out of bounds"));
     }
@@ -355,7 +372,24 @@ pub fn verify_rs256_jwt(
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(payload_b64)
         .map_err(|_| OidcError::InvalidBase64)?;
-    let claims: EntraClaims = serde_json::from_slice(&payload_bytes)?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload_bytes)?;
+    Ok((header, claims))
+}
+
+/// Verifies an `RS256` compact JWT against a set of public [`RsaJwk`]s.
+///
+/// Enforces `alg == "RS256"` and rejects `none`, symmetric, or mismatched algorithms.
+///
+/// # Errors
+///
+/// Returns [`OidcError`] if the token is malformed, exceeds [`MAX_JWT_BYTES`], or fails signature
+/// verification.
+pub fn verify_rs256_jwt(
+    token: &str,
+    keys: &[&RsaJwk],
+) -> Result<(JwtHeader, EntraClaims), OidcError> {
+    let (header, raw_claims) = verify_rs256_raw(token, keys)?;
+    let claims: EntraClaims = serde_json::from_value(raw_claims)?;
     Ok((header, claims))
 }
 

@@ -8,11 +8,15 @@ use uuid::Uuid;
 
 /// App Service Managed Identity API version accepted by Azure SDKs (`DefaultAzureCredential`).
 pub const MANAGED_IDENTITY_API_VERSION: &str = "2019-08-01";
-/// App Service Managed Identity path (`IDENTITY_ENDPOINT`).
+/// Azure VM / AKS / Container Apps IMDS Managed Identity API version.
+pub const IMDS_API_VERSION: &str = "2018-02-01";
+/// App Service / IMDS Managed Identity path (`IDENTITY_ENDPOINT`).
 pub const MANAGED_IDENTITY_PATH: &str = "/metadata/identity/oauth2/token";
 /// Standard client-assertion type for `private_key_jwt` / federated workload identity.
 pub const JWT_BEARER_CLIENT_ASSERTION_TYPE: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+/// Standard audience for AKS / Azure Workload Identity Federation assertions.
+pub const WORKLOAD_IDENTITY_AUDIENCE: &str = "api://AzureADTokenExchange";
 /// RFC 8628 Device Authorization grant type.
 pub const DEVICE_CODE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// RFC 7523 / Entra On-Behalf-Of (OBO) JWT bearer grant type.
@@ -44,13 +48,17 @@ pub struct DeviceAuthorizationResponse {
     pub message: String,
 }
 
-/// App Service Managed Identity response (`GET /metadata/identity/oauth2/token`).
+/// App Service / IMDS Managed Identity response (`GET /metadata/identity/oauth2/token`).
 ///
 /// Azure SDKs expect `expires_on` as a stringified Unix timestamp in seconds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagedIdentityResponse {
     pub access_token: String,
     pub expires_on: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<String>,
     pub resource: String,
     pub token_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -1,17 +1,21 @@
 //! Azguard server runtime, Entra OIDC/OAuth2/MI HTTP server, and CLI entrypoints.
 
+pub mod admin_directory;
 pub mod admin_ext;
 pub mod cli;
+pub mod cli_ops;
 pub mod conformance;
 pub mod faults;
 pub mod graph_shim;
 pub mod host_reg;
 pub mod http;
 pub mod http_grants;
+pub mod http_identity;
 pub mod http_obo;
 pub mod login_ui;
 pub mod seed;
 pub mod store;
+pub mod store_directory;
 pub mod store_enterprise;
 pub mod store_grants;
 pub mod tls;

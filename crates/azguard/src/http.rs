@@ -1,11 +1,16 @@
 //! Entra ID OIDC discovery, RS256 JWKS, OAuth 2.0 token, and App Service Managed Identity HTTP router.
 
 use crate::faults::maybe_inject_http_fault;
-use crate::graph_shim::{graph_me, graph_user_member_of};
+use crate::graph_shim::{
+    graph_check_member_groups, graph_get_group, graph_get_user, graph_group_members,
+    graph_list_applications, graph_list_groups, graph_list_service_principals, graph_list_users,
+    graph_me, graph_organization, graph_user_member_of,
+};
 use crate::http_grants::{
     device_code_post, handle_authorization_code_grant, handle_device_code_grant,
     handle_refresh_token_grant,
 };
+use crate::http_identity::{managed_identity_token, userinfo_root, userinfo_tenant};
 use crate::http_obo::handle_obo_grant;
 use crate::login_ui::{
     authorize_get, authorize_post, device_page_get, device_page_post, logout_get,
@@ -13,21 +18,20 @@ use crate::login_ui::{
 use crate::store::{ApplicationRecord, GuardStore, TenantRecord};
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use axum::routing::{get, post};
 use azguard_oidc::claims::{EntraClaims, IdentityType, TokenVersion, mint_rs256_jwt};
 use azguard_oidc::discovery::{InstanceDiscoveryResponse, OpenIdConfiguration};
 use azguard_oidc::keys::JwksDocument;
 use azguard_oidc::oauth::{
-    DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE, MANAGED_IDENTITY_API_VERSION,
-    MANAGED_IDENTITY_PATH, ManagedIdentityResponse, OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse,
-    constant_time_eq, extract_resource_from_scope,
+    DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE, MANAGED_IDENTITY_PATH,
+    OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse, WORKLOAD_IDENTITY_AUDIENCE, constant_time_eq,
+    extract_resource_from_scope,
 };
 use azuniverse_clock::Clock;
 use azuniverse_faults::Faults;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -77,16 +81,36 @@ pub fn build_http_router(state: HttpState) -> Router {
         .route("/{tenant}/oauth2/devicecode", post(device_code_post))
         .route("/{tenant}/oauth2/v2.0/logout", get(logout_get))
         .route("/{tenant}/oauth2/logout", get(logout_get))
+        .route(
+            "/{tenant}/oidc/userinfo",
+            get(userinfo_tenant).post(userinfo_tenant),
+        )
+        .route("/oidc/userinfo", get(userinfo_root).post(userinfo_root))
         .route("/device", get(device_page_get).post(device_page_post))
         .route(MANAGED_IDENTITY_PATH, get(managed_identity_token));
     if graph_enabled {
         router = router
             .route("/v1.0/me", get(graph_me))
+            .route("/v1.0/users", get(graph_list_users))
+            .route("/v1.0/users/{id}", get(graph_get_user))
             .route("/v1.0/users/{id}/memberOf", get(graph_user_member_of))
             .route(
                 "/v1.0/users/{id}/transitiveMemberOf",
                 get(graph_user_member_of),
-            );
+            )
+            .route(
+                "/v1.0/users/{id}/checkMemberGroups",
+                post(graph_check_member_groups),
+            )
+            .route("/v1.0/groups", get(graph_list_groups))
+            .route("/v1.0/groups/{id}", get(graph_get_group))
+            .route("/v1.0/groups/{id}/members", get(graph_group_members))
+            .route("/v1.0/applications", get(graph_list_applications))
+            .route(
+                "/v1.0/servicePrincipals",
+                get(graph_list_service_principals),
+            )
+            .route("/v1.0/organization", get(graph_organization));
     }
     router.with_state(state)
 }
@@ -402,7 +426,22 @@ async fn handle_token(
                 ),
             );
         }
-        if let Err(err_body) = verify_client_assertion(&state, &caller, assertion).await {
+        let base = resolve_base_url(&state, &headers);
+        let token_endpoint = match endpoint_version {
+            TokenVersion::V2 => format!(
+                "{}/{}/oauth2/v2.0/token",
+                base.trim_end_matches('/'),
+                tenant.tenant_id
+            ),
+            TokenVersion::V1 => format!(
+                "{}/{}/oauth2/token",
+                base.trim_end_matches('/'),
+                tenant.tenant_id
+            ),
+        };
+        if let Err(err_body) =
+            verify_client_assertion(&state, &caller, assertion, &token_endpoint).await
+        {
             return json_response(StatusCode::UNAUTHORIZED, err_body.as_ref());
         }
     } else {
@@ -522,6 +561,7 @@ async fn verify_client_assertion(
     state: &HttpState,
     caller: &ApplicationRecord,
     assertion: &str,
+    token_endpoint: &str,
 ) -> Result<(), Box<OAuthErrorBody>> {
     let entries = state.store.load_keys().await.map_err(|_| {
         Box::new(OAuthErrorBody::invalid_client_assertion(
@@ -532,209 +572,77 @@ async fn verify_client_assertion(
     let jwks: Vec<_> = entries.iter().map(|e| e.key.to_jwk(None)).collect();
     let jwk_refs: Vec<_> = jwks.iter().collect();
     let (_hdr, claims) =
-        azguard_oidc::claims::verify_rs256_jwt(assertion, &jwk_refs).map_err(|_| {
+        azguard_oidc::claims::verify_rs256_raw(assertion, &jwk_refs).map_err(|_| {
             Box::new(OAuthErrorBody::invalid_client_assertion(
                 "Client assertion signature or format is invalid.",
                 now_iso(state.clock.as_ref()),
             ))
         })?;
     let now = now_secs(state.clock.as_ref());
-    if now > claims.exp || now < claims.nbf {
+    let Some(exp) = claims.get("exp").and_then(serde_json::Value::as_i64) else {
+        return Err(Box::new(OAuthErrorBody::invalid_client_assertion(
+            "Client assertion is missing exp claim.",
+            now_iso(state.clock.as_ref()),
+        )));
+    };
+    let nbf = claims.get("nbf").and_then(serde_json::Value::as_i64);
+    if now > exp || nbf.is_some_and(|n| now < n) {
         return Err(Box::new(OAuthErrorBody::invalid_client_assertion(
             "Client assertion has expired or is not yet valid.",
             now_iso(state.clock.as_ref()),
         )));
     }
-    if !claims.sub.eq_ignore_ascii_case(&caller.client_id)
-        && !claims.iss.eq_ignore_ascii_case(&caller.client_id)
-    {
-        return Err(Box::new(OAuthErrorBody::invalid_client_assertion(
-            "Client assertion subject does not match client_id.",
-            now_iso(state.clock.as_ref()),
-        )));
-    }
-    Ok(())
-}
 
-#[derive(Debug, Deserialize)]
-struct ManagedIdentityQuery {
-    #[serde(rename = "api-version")]
-    api_version: Option<String>,
-    resource: Option<String>,
-    client_id: Option<String>,
-}
+    let sub = claims
+        .get("sub")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let iss = claims
+        .get("iss")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
 
-async fn managed_identity_token(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    Query(query): Query<ManagedIdentityQuery>,
-) -> Response<Body> {
-    if let Some(fault) =
-        maybe_inject_http_fault(state.faults.as_ref(), "GET", MANAGED_IDENTITY_PATH).await
-    {
-        return fault;
+    // 1. Standard private_key_jwt (iss == client_id || sub == client_id).
+    if sub.eq_ignore_ascii_case(&caller.client_id) || iss.eq_ignore_ascii_case(&caller.client_id) {
+        return Ok(());
     }
 
-    let Some(expected_header) = state.managed_identity_secret.as_deref() else {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            &OAuthErrorBody::aadsts(
-                "not_found",
-                900_144,
-                "Managed identity endpoint is not enabled.",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
-    };
-
-    let Some(provided_header) = headers
-        .get("x-identity-header")
-        .and_then(|v| v.to_str().ok())
-    else {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            &OAuthErrorBody::aadsts(
-                "unauthorized",
-                900_144,
-                "Missing X-IDENTITY-HEADER.",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
-    };
-    if !constant_time_eq(provided_header.as_bytes(), expected_header.as_bytes()) {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            &OAuthErrorBody::aadsts(
-                "forbidden",
-                700_0215,
-                "Invalid X-IDENTITY-HEADER.",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
-    }
-
-    if query.api_version.as_deref() != Some(MANAGED_IDENTITY_API_VERSION) {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::missing_parameter(
-                "api-version=2019-08-01",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
-    }
-    let Some(resource) = query
-        .resource
-        .as_deref()
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-    else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::missing_parameter("resource", now_iso(state.clock.as_ref())),
-        );
-    };
-
-    let mi_app = match state
-        .store
-        .find_managed_identity(query.client_id.as_deref())
-        .await
-    {
-        Ok(app) => app,
-        Err(_) => return internal_error(),
-    };
-
-    let tenant = match mi_app.as_ref() {
-        Some(app) => match state.store.resolve_tenant(&app.tenant_id).await {
-            Ok(Some(t)) => t,
-            _ => return internal_error(),
-        },
-        None => match state.store.resolve_tenant("common").await {
-            Ok(Some(t)) => t,
-            _ => return internal_error(),
-        },
-    };
-
-    let clean_resource = extract_resource_from_scope(resource).unwrap_or(resource);
-    let (caller_client_id, caller_oid, mut roles) = match mi_app {
-        Some(app) => {
-            let resource_app = state
-                .store
-                .find_application(&tenant.tenant_id, clean_resource)
-                .await
-                .ok()
-                .flatten();
-            let assigned = match resource_app {
-                Some(ref res) => state
-                    .store
-                    .roles_and_scopes_for(&tenant.tenant_id, &res.client_id, &app.object_id)
-                    .await
-                    .map(|(r, _)| r)
-                    .unwrap_or_default(),
-                None => Vec::new(),
-            };
-            (app.client_id, app.object_id, assigned)
-        }
-        None => (
-            query
-                .client_id
-                .clone()
-                .unwrap_or_else(|| "00000000-0000-4000-8000-000000000001".to_owned()),
-            "00000000-0000-4000-8000-000000000002".to_owned(),
-            Vec::new(),
-        ),
-    };
-    for extra in &state.managed_identity_roles {
-        if !roles.contains(extra) {
-            roles.push(extra.clone());
+    // 2. AKS / Azure Workload Identity Federation (`api://AzureADTokenExchange` or token endpoint).
+    if !caller.federated_subjects.is_empty() {
+        let aud_matches = assertion_aud_matches(&claims, token_endpoint);
+        let sub_matches = caller.federated_subjects.iter().any(|s| s == sub);
+        let iss_matches = caller.federated_issuers.is_empty()
+            || caller.federated_issuers.iter().any(|allowed| {
+                allowed
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(iss.trim_end_matches('/'))
+            });
+        if aud_matches && sub_matches && iss_matches {
+            return Ok(());
         }
     }
 
-    let now = now_secs(state.clock.as_ref());
-    let exp = now + tenant.access_token_ttl_secs;
-    let base = resolve_base_url(&state, &headers);
-    let claims = EntraClaims {
-        aud: clean_resource.to_owned(),
-        iss: format!("{}/{}/v2.0", base.trim_end_matches('/'), tenant.tenant_id),
-        iat: now,
-        nbf: now,
-        exp,
-        tid: tenant.tenant_id.clone(),
-        oid: caller_oid.clone(),
-        sub: caller_oid,
-        azp: Some(caller_client_id.clone()),
-        azpacr: Some("1".to_owned()),
-        appid: Some(caller_client_id.clone()),
-        idtyp: Some(IdentityType::App.as_claim().to_owned()),
-        ver: TokenVersion::V2.as_claim().to_owned(),
-        roles,
-        scp: None,
-        upn: None,
-        name: None,
-        preferred_username: None,
-        email: None,
-        groups: Vec::new(),
-        claim_names: std::collections::BTreeMap::new(),
-        claim_sources: std::collections::BTreeMap::new(),
-        xms_cc: Vec::new(),
-        uti: Uuid::new_v4().simple().to_string(),
-        rh: "0.AZGUARD".to_owned(),
+    Err(Box::new(OAuthErrorBody::invalid_client_assertion(
+        "Client assertion subject, issuer, or audience does not match client_id or configured federated identity credentials.",
+        now_iso(state.clock.as_ref()),
+    )))
+}
+
+fn assertion_aud_matches(claims: &serde_json::Value, token_endpoint: &str) -> bool {
+    let matches_one = |candidate: &str| {
+        candidate.eq_ignore_ascii_case(WORKLOAD_IDENTITY_AUDIENCE)
+            || candidate
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(token_endpoint.trim_end_matches('/'))
     };
-    let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
-        return internal_error();
-    };
-    let Ok(minted) = mint_rs256_jwt(&signing_key, &claims) else {
-        return internal_error();
-    };
-    json_response(
-        StatusCode::OK,
-        &ManagedIdentityResponse {
-            access_token: minted.into_string(),
-            expires_on: exp.to_string(),
-            resource: resource.to_owned(),
-            token_type: "Bearer".to_owned(),
-            client_id: Some(caller_client_id),
-        },
-    )
+    match claims.get("aud") {
+        Some(serde_json::Value::String(s)) => matches_one(s),
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(matches_one),
+        _ => false,
+    }
 }
 
 fn build_app_claims(
