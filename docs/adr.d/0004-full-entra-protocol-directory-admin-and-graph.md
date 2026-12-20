@@ -1,6 +1,8 @@
 # ADR-0004: Full Entra protocol (UserInfo, IMDS, Workload Identity), expanded Graph shim, Admin Directory, and CLI
 
-- **Status:** Proposed
+- **Status:** Accepted
+
+> **Live verification evidence (2026-12-20):** Verified in `monk-eee/azguard#19` (14/14 CI checks green across Linux/macOS/Windows + 5-SDK `DefaultAzureCredential` matrix) and live 3-binary integration against `azuniverse` Workbench UI + `azguard --graph-shim`: auto-registration via `AZUNIVERSE_ADMIN_URL`, `GET /admin/directory` (zero `client_secret` exposure), live user creation, `POST /admin/tokens/mint` + `/admin/tokens/verify`, `GET /{tid}/oidc/userinfo`, `GET /v1.0/users`, IMDS `Metadata: true` (`api-version=2018-02-01`), and `POST /admin/keys/rotate` + `DELETE /admin/keys/{kid}` invalidating retired-key tokens.
 
 ## Context
 

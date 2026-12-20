@@ -4,6 +4,19 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+### Added
+
+- **Full Entra protocol, Graph shim, Admin Directory & CLI ([ADR-0004](docs/adr.d/0004-full-entra-protocol-directory-admin-and-graph.md) — `Accepted`, `#19`):**
+  - **OIDC UserInfo:** Added `GET`/`POST /{tenant}/oidc/userinfo` and `/oidc/userinfo` (Bearer RS256 + `TestClock` + CAE challenge) and advertised `userinfo_endpoint` in `OpenIdConfiguration`.
+  - **Azure VM/AKS IMDS Managed Identity:** Extended `GET /metadata/identity/oauth2/token` to support IMDS `Metadata: true` (`api-version=2018-02-01` & `2019-08-01`, `client_id`, `object_id`, `mi_res_id`, `expires_on`) alongside App Service MI (`X-IDENTITY-HEADER`).
+  - **AKS Workload Identity Federation:** Added `federated_subjects`/`federated_issuers` on `[[apps]]` (additive SQLite v4 migration), self-issued JWKS federated assertion verification (`api://AzureADTokenExchange`), and `azguard token federated` writing `AZURE_FEDERATED_TOKEN_FILE`.
+  - **Expanded `--graph-shim` (Microsoft Graph v1.0):** Added Bearer-authenticated `/v1.0/users`, `/users/{id}`, `POST /users/{id}/checkMemberGroups`, `/v1.0/groups`, `/groups/{id}`, `/groups/{id}/members`, `/v1.0/applications`, `/v1.0/servicePrincipals`, and `/v1.0/organization` (secret-safe).
+  - **Runtime Admin Directory, Key Lifecycle & JWT Verify (`port 10051`):** Added `GET /admin/directory` (alias `/admin/personas`), CRUD for `/admin/tenants`, `/admin/apps`, `/admin/users`, `/admin/assignments`, `GET /admin/keys`, `DELETE /admin/keys/{kid}` (`409` on active key), `POST /admin/tokens/verify`, `GET /admin/device/pending`, and backwards-compatible `aud`/`tid`/`sub`/`oid` aliases on `/admin/tokens/mint` & `/revoke`.
+  - **CLI subcommands:** Added `azguard token mint`, `azguard token federated`, `azguard keys rotate`, and `azguard ca export --format pem --output <PATH>`.
+- **Documentation (`#18`):** Expanded `README.md` with standalone Homebrew/crates.io/GHCR usage, Azuniverse interoperability & family table, and copy-pasteable GitHub Actions + Azure DevOps Pipelines CI snippets.
+
 ## [0.1.3] - 2026-12-18
 
 ### Changed
