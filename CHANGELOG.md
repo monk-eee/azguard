@@ -30,10 +30,11 @@ All notable changes to Azguard are documented in this file.
   someone signs in while the test clock is far ahead, sessions that have expired by then
   are deleted, and don't come back when the clock is set back.
 - **Key rotation no longer holds up sign-ins.** While Azguard made a new signing key,
-  every sign-in waited until it was done. In our tests an app's sign-in then took 93 ms
+  every sign-in waited until it was done. In our tests an app's sign-in then took 110 ms
   or more; now it takes about 5 ms. Listing the directory holds up sign-ins less too.
-  On Linux, 4 to 8 people signing in at the same moment take 1 to 2 ms longer than
-  before.
+  There is a cost on Linux: when 4 to 16 people sign in at the same moment, Azguard
+  handles 5 to 10% fewer sign-ins per second, and each takes 1 to 3 ms longer. We're
+  working on that for the next version.
 
 ### Changed
 
