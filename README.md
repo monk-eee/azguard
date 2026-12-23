@@ -87,10 +87,10 @@ Then point any combination of resource emulators at Azguard's live JWKS URL (`ht
 | --- | --- | --- | --- |
 | **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.6` |
 | **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.3` |
-| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.3` |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.4` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.4` |
 | **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.3.1` |
-| **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.3` |
+| **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.4` |
 
 ## Sign in with a certificate
 
