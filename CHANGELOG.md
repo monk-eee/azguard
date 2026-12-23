@@ -4,6 +4,8 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
 ### Security
 
 - **Azguard refuses admin requests from other websites.** Upgrade if you run
