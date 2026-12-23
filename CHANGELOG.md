@@ -17,12 +17,17 @@ All notable changes to Azguard are documented in this file.
   requests never wait for the log. If the reader is too slow, lines are dropped,
   errors last, and the log says how many. Lines are written up to 20 ms later, so a
   killed process can lose the last ones.
-- **A failed start always ends.** The message that says why no longer waits for
-  ever when nobody reads it.
+- **A failed start ends even when nobody reads why.** The message used to wait for
+  ever if the pipe was full.
+- **A log file that can't be opened stops the start.** Azguard says why and ends.
+  Before, it ran without a log and didn't mention it.
+- **A normal stop saves writes that are still queued.** Azguard waits up to 5 seconds
+  for them before it ends.
 
 ### Changed
 
 - Uses azuniverse 0.3.6.
+
 ## [0.3.0] - 2026-12-23
 
 Microsoft's Azure SQL Database container can now use Azguard as its Entra tenant.

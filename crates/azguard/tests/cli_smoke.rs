@@ -4,6 +4,8 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -440,4 +442,67 @@ fn a_log_that_nobody_reads_stops_neither_answers_nor_shutdown() {
         thread::sleep(Duration::from_millis(50));
     };
     assert!(status.success());
+}
+
+#[test]
+fn a_log_file_that_cannot_be_opened_stops_the_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(azguard_bin())
+        .args(["--in-memory", "--admin-port", "0", "--log-file"])
+        .arg(dir.path().join("missing").join("azguard.log"))
+        .args(["serve", "--port", "0", "--shutdown-on-stdin-eof"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run azguard");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{message}");
+    assert!(
+        message.contains("could not open the log file: ") && message.contains("os error"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_failed_start_ends_even_when_nobody_reads_why() {
+    let (unread, mut pipe) = std::io::pipe().expect("pipe");
+    let stderr = pipe.try_clone().expect("clone");
+    // Byte by byte, so that not even a short message fits any more.
+    let written = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&written);
+    thread::spawn(move || {
+        while pipe.write_all(b"x").is_ok() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let mut before = usize::MAX;
+    while before != written.load(Ordering::SeqCst) || before == 0 {
+        before = written.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    let taken = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = taken.local_addr().expect("address").port().to_string();
+    let mut child = Command::new(azguard_bin())
+        .args(["--in-memory", "--admin-port", "0", "serve", "--port", &port])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .expect("spawn azguard");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    drop(unread);
+    assert_eq!(
+        status.expect("the failed start did not end").code(),
+        Some(1)
+    );
 }
