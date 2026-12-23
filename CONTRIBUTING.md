@@ -45,3 +45,16 @@ To do that, add the `mac` label to the pull request before your next push. The
 label keeps the Mac checks on until you remove it. To test a branch without
 pushing, run `gh workflow run ci.yml --ref your-branch` and link the run in the
 pull request.
+
+## Releasing
+
+1. Set the version and write its section in `CHANGELOG.md`.
+2. Run the **Release** workflow by hand on the commit you will tag. This preview
+   runs all checks, builds the six archives and the container image, tests them,
+   and publishes nothing. If a job fails, choose **Re-run failed jobs**. After
+   **Re-run all jobs** it's unclear which files were tested, so a tag refuses them.
+3. Push a `vX.Y.Z` tag on exactly that commit. It publishes the preview's files and
+   image in a few minutes and needs no Mac. It stops if that commit has no passed
+   preview, if the preview's files have expired (after 90 days) or if the version is
+   already released. The release page links to the preview, because the signed
+   provenance names the tag's run, which only fetched the files.
