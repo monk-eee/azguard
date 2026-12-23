@@ -24,12 +24,18 @@ All notable changes to Azguard are documented in this file.
   tokens too, so that it can still end the session if someone uses a stolen one. If
   someone signs in while the test clock is far ahead, sessions that have expired by then
   are deleted, and don't come back when the clock is set back.
+- **Key rotation no longer holds up sign-ins.** While Azguard made a new signing key,
+  every sign-in waited until it was done. In our tests an app's sign-in then took 93 ms
+  or more; now it takes about 5 ms. Listing the directory holds up sign-ins less too.
+  On Linux, 4 to 8 people signing in at the same moment take 1 to 2 ms longer than
+  before.
 
 ### Changed
 
 - **For users of the azguard crate:** `RefreshOutcome` has a new variant,
   `SessionRevoked`, so a `match` that lists every variant needs one more arm. It's now
   `#[non_exhaustive]`: add a `_` arm.
+- Uses azuniverse 0.3.7.
 
 ## [0.3.1] - 2026-12-24
 

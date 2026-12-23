@@ -68,7 +68,7 @@ For durable state, pass `--location ./data`. To pre-seed tenants, apps, secrets,
 
 ## Interoperability with Azuniverse
 
-Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.6`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
+Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.7`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
 
 ```sh
 # Start Azguard with your tenant/app/role topology
@@ -85,7 +85,7 @@ Then point any combination of resource emulators at Azguard's live JWKS URL (`ht
 
 | Product | Azure service | Default ports | Latest |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.6` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.7` |
 | **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.3` |
 | **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.4` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.4` |
