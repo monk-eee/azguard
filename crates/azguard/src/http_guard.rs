@@ -5,13 +5,13 @@
 //! matters for `POST /device`, which belongs to Azguard's own page.
 
 use crate::ServerOptions;
-use crate::admin_ext::{discard_body, json_response};
+use crate::admin_ext::json_response;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{Method, Response, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
-use azuniverse_runtime::DataHosts;
+use azuniverse_runtime::{DataHosts, discard_body};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -74,7 +74,7 @@ async fn guard(State(access): State<Arc<Access>>, request: Request, next: Next) 
     } else {
         return next.run(request).await;
     };
-    discard_body(request).await;
+    discard_body(request.into_body()).await;
     json_response(
         StatusCode::FORBIDDEN,
         &json!({ "error": "invalid_request", "error_description": refusal }),

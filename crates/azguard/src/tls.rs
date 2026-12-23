@@ -1,20 +1,13 @@
-//! TLS listener and certificate preparation over `azuniverse-tls` (`=0.3.0`) and `tokio-rustls`.
+//! Certificate preparation over `azuniverse-tls`.
 
-use axum::serve::Listener;
 use azuniverse_tls::{PreparedTls, Settings};
 use ohno::{AppError, IntoAppError as _};
-use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 use tempfile::TempDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
-use tracing::warn;
-
-const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Prepared `ring`-backed TLS acceptor and optional local CA PEM for Azguard HTTPS serving.
 pub struct TlsBundle {
@@ -88,50 +81,4 @@ pub fn prepare_tls(
         certificate_names,
         _temp_dir: temp_dir,
     })
-}
-
-/// [`axum::serve::Listener`] wrapper over [`TcpListener`] + [`TlsAcceptor`] for `serve_arty`.
-pub struct TlsListener {
-    tcp: TcpListener,
-    acceptor: TlsAcceptor,
-}
-
-impl TlsListener {
-    /// Creates a new TLS listener wrapping an already-bound TCP listener.
-    #[must_use]
-    pub const fn new(tcp: TcpListener, acceptor: TlsAcceptor) -> Self {
-        Self { tcp, acceptor }
-    }
-}
-
-impl Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        loop {
-            let (stream, addr) = match self.tcp.accept().await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    warn!(error = %err, "TCP accept error on Azguard HTTPS listener");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
-                }
-            };
-            let _ = stream.set_nodelay(true);
-            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, self.acceptor.accept(stream)).await {
-                Ok(Ok(tls_stream)) => return (tls_stream, addr),
-                Ok(Err(err)) => {
-                    warn!(peer = %addr, error = %err, "HTTPS TLS handshake failed");
-                }
-                Err(_) => {
-                    warn!(peer = %addr, "HTTPS TLS handshake timed out");
-                }
-            }
-        }
-    }
-
-    fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.tcp.local_addr()
-    }
 }

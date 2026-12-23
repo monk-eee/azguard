@@ -20,17 +20,15 @@ use azguard_oidc::claims::{
 };
 use azguard_oidc::keys::verify_rs256_jwk;
 use azuniverse_clock::{Clock, TestClock, parse_duration, parse_instant};
+use azuniverse_runtime::discard_body;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 pub(crate) const MAX_ADMIN_BODY_BYTES: usize = 32 * 1024;
 const CONTENT_TYPE_JSON: &str = "application/json";
-/// How long a refused caller has to finish sending its body.
-const DISCARD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Shared state for Azguard admin extension routes.
 #[derive(Clone)]
@@ -132,7 +130,7 @@ async fn check_write(State(allowed): State<bool>, request: Request, next: Next) 
         return next.run(request).await;
     }
     if !allowed {
-        discard_body(request).await;
+        discard_body(request.into_body()).await;
         return json_response(
             StatusCode::FORBIDDEN,
             &json!({
@@ -149,7 +147,7 @@ async fn check_write(State(allowed): State<bool>, request: Request, next: Next) 
         .and_then(|value| value.split(';').next())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case(CONTENT_TYPE_JSON));
     if *method == Method::POST && !is_json {
-        discard_body(request).await;
+        discard_body(request.into_body()).await;
         return json_response(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             &json!({
@@ -159,14 +157,6 @@ async fn check_write(State(allowed): State<bool>, request: Request, next: Next) 
         );
     }
     next.run(request).await
-}
-
-/// Reads the body of a refused request. Closing a socket with unread data resets the
-/// connection on Windows, and the caller never sees the error. Gives up after
-/// [`DISCARD_TIMEOUT`], so a caller that never sends its body can't delay shutdown.
-pub(crate) async fn discard_body(request: Request) {
-    let body = to_bytes(request.into_body(), MAX_ADMIN_BODY_BYTES);
-    let _ = tokio::time::timeout(DISCARD_TIMEOUT, body).await;
 }
 
 #[derive(Deserialize)]

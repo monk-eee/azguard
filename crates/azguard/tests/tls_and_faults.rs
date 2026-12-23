@@ -14,6 +14,7 @@ use rustls::pki_types::pem::PemObject as _;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -133,11 +134,13 @@ fn tls_generate_serves_https_discovery_and_jwks() {
         assert!(oidc.issuer.starts_with("https://"), "iss={}", oidc.issuer);
         assert!(oidc.jwks_uri.starts_with("https://"));
 
-        // Fetch JWKS over HTTPS too.
+        // Fetch JWKS over HTTPS too, while another client has connected and says nothing.
+        let _silent = TcpStream::connect(srv.http_addr).await.expect("silent");
         let tcp2 = TcpStream::connect(srv.http_addr).await.expect("tcp2");
-        let mut tls2 = connector
-            .connect(ServerName::try_from("127.0.0.1").expect("ip"), tcp2)
+        let handshake = connector.connect(ServerName::try_from("127.0.0.1").expect("ip"), tcp2);
+        let mut tls2 = tokio::time::timeout(Duration::from_secs(5), handshake)
             .await
+            .expect("the silent client held up the next one")
             .expect("tls2");
         let req2 = format!(
             "GET /{tid}/discovery/v2.0/keys HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",

@@ -27,11 +27,11 @@ use crate::faults::faults_admin_router;
 use crate::host_reg::HostRegistration;
 use crate::http::{HttpState, build_http_router};
 use crate::store::GuardStore;
-use crate::tls::{TlsBundle, TlsListener, prepare_tls};
+use crate::tls::{TlsBundle, prepare_tls};
 use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_runtime::{
-    Admin, AdminAccess, AllowedHost, RuntimeConfig, Shutdown, bind_admin, exec, serve_admin,
-    serve_arty, shutdown_on_signal,
+    Admin, AdminAccess, AllowedHost, RuntimeConfig, Shutdown, TlsListener, bind_admin, exec,
+    serve_admin, serve_arty, shutdown_on_signal,
 };
 use azuniverse_store::{DiskLayout, Location};
 use ohno::{AppError, IntoAppError as _};

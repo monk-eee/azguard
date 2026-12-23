@@ -15,7 +15,7 @@ use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
     AdminAccessArgs, AllowedHost, ConformanceCommand, ConformanceFormat, RuntimeArgs,
-    RuntimeDefaults, admin_get, init_logging, validate_bind_safety,
+    RuntimeDefaults, admin_get, init_logging, print_error, validate_bind_safety,
 };
 use azuniverse_store::{DiskLayout, inspect, require_directory};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -256,7 +256,7 @@ pub fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err}");
+            print_error(format_args!("error: {err}"));
             ExitCode::FAILURE
         }
     }
