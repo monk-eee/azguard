@@ -55,9 +55,10 @@ All notable changes to Azguard are documented in this file.
 - **Client assertions must be for Azguard's token endpoint, as in Entra.** An
   assertion signed by Azguard's own key now needs an `aud` that is this server's
   token URL, such as `http://127.0.0.1:10050/<tenant>/oauth2/v2.0/token`. The v1.0
-  URL and the tenant's name or domain work too. Anything else gets 401. If you
-  create assertions with `/admin/tokens/mint`, set `aud` to that URL. Workload
-  identity tokens for `api://AzureADTokenExchange` work as before.
+  URL and the tenant's name or domain work too. Use the same host name you send
+  the request to. Anything else gets 401. If you create assertions with
+  `/admin/tokens/mint`, set `aud` to that URL. Workload identity tokens for
+  `api://AzureADTokenExchange` work as before.
 - **Container names with a dot may need a flag.** `azguard` and
   `azguard.my-namespace.svc.cluster.local` work. Shorter forms such as
   `azguard.my-namespace`, `azguard.my-namespace.svc` and Docker's
