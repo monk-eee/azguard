@@ -11,7 +11,7 @@ use azguard_oidc::oauth::{ManagedIdentityResponse, OAuthErrorBody, TokenResponse
 use azuniverse_clock::{Clock, TestClock};
 use azuniverse_identity::{AllowedAlgorithms, KeySet, ValidationMode, Validator, ValidatorConfig};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults};
+use azuniverse_runtime::{AllowedHost, RuntimeArgs, RuntimeDefaults};
 use clap::Parser;
 use serde_json::json;
 use std::net::SocketAddr;
@@ -70,6 +70,13 @@ fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
 }
 
 async fn start_test_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) {
+    start_test_server_allowing(frozen_secs, Vec::new()).await
+}
+
+async fn start_test_server_allowing(
+    frozen_secs: u64,
+    allow_hosts: Vec<AllowedHost>,
+) -> (RunningServer, Arc<TestClock>) {
     let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
     let runtime = cli
         .runtime
@@ -92,6 +99,8 @@ async fn start_test_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) 
         managed_identity_secret: Some("test-mi-secret".to_owned()),
         managed_identity_roles: Vec::new(),
         graph_shim: false,
+        allow_hosts,
+        admin_access: Default::default(),
         allow_remote_admin_mint: false,
         host_admin_url: None,
         shutdown_on_stdin_eof: false,
@@ -117,7 +126,10 @@ async fn http_request(
     body: &[u8],
 ) -> (u16, String) {
     let mut stream = TcpStream::connect(addr).await.expect("connect");
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers.iter().any(|(name, _)| *name == "Host") {
+        req.push_str(&format!("Host: {addr}\r\n"));
+    }
     if !body.is_empty() {
         req.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
@@ -400,6 +412,30 @@ fn key_rotation_managed_identity_and_admin_mint() {
         assert_eq!(mi_claims.idtyp.as_deref(), Some("app"));
         assert_eq!(mi_claims.roles, vec!["Admin".to_owned()]);
 
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn only_local_and_allowed_host_names_reach_the_sign_in_listener() {
+    boot_test(async {
+        let allowed = vec!["login.example".parse().expect("host")];
+        let (srv, _) = start_test_server_allowing(1_750_000_000, allowed).await;
+        let discovery = "/common/v2.0/.well-known/openid-configuration";
+        for host in ["azguard:10050", "login.example:10050"] {
+            let (status, body) =
+                http_request(srv.http_addr, "GET", discovery, &[("Host", host)], b"").await;
+            assert_eq!(status, 200, "{host}");
+            let oidc: OpenIdConfiguration = serde_json::from_str(&body).expect("oidc");
+            assert!(oidc.issuer.starts_with(&format!("http://{host}/")));
+        }
+        let foreign = [("Host", "other.example:10050")];
+        for path in [discovery, "/device", "/common/discovery/keys", "/missing"] {
+            let (status, body) = http_request(srv.http_addr, "GET", path, &foreign, b"").await;
+            assert_eq!(status, 403, "{path}");
+            assert!(body.contains("--allow-host"), "{body}");
+            assert!(!body.contains("other.example"), "{body}");
+        }
         srv.stop().await;
     });
 }

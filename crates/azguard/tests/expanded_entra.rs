@@ -127,6 +127,8 @@ async fn start_expanded_server(frozen_secs: u64) -> (RunningServer, Arc<TestCloc
         managed_identity_secret: Some("test-mi-secret".to_owned()),
         managed_identity_roles: Vec::new(),
         graph_shim: true,
+        allow_hosts: Vec::new(),
+        admin_access: Default::default(),
         allow_remote_admin_mint: false,
         host_admin_url: None,
         shutdown_on_stdin_eof: false,
@@ -507,6 +509,93 @@ fn workload_identity_federation_and_negative_cases() {
         .await;
         assert_eq!(status, 401);
 
+        srv.stop().await;
+    });
+}
+
+/// Signs in to `orders-api` as `app`, and returns the status and body.
+async fn sign_in_with_assertion(
+    addr: SocketAddr,
+    path: &str,
+    app: &str,
+    assertion: &str,
+) -> (u16, String) {
+    let form = format!(
+        "grant_type=client_credentials&client_id={app}&client_assertion_type={JWT_BEARER_CLIENT_ASSERTION_TYPE}&client_assertion={assertion}&scope={ORDERS_API}/.default&resource={ORDERS_API}"
+    );
+    let headers = [("Content-Type", "application/x-www-form-urlencoded")];
+    let (status, _, body) = http_raw(addr, "POST", path, &headers, form.as_bytes()).await;
+    (status, body)
+}
+
+#[test]
+fn a_client_assertion_must_be_for_the_token_endpoint() {
+    const NO_OBJECT_ID: &str = "88888888-8888-4888-8888-888888888888";
+    boot_test(async {
+        let (srv, _) = start_expanded_server(1_770_000_000).await;
+        let app = format!(
+            "[[apps]]\ntenant = \"contoso-local\"\nclient_id = \"{NO_OBJECT_ID}\"\n\
+             display_name = \"no-object-id\"\nclient_secret = \"synthetic-secret\"\n"
+        );
+        apply_seed_str(&srv.store, &app).await.expect("seed");
+        let v2 = format!("/{TID}/oauth2/v2.0/token");
+
+        for (app, secret) in [
+            (NO_OBJECT_ID, "synthetic-secret"),
+            (ORDERS_API, "super-secret-must-never-leak"),
+        ] {
+            let form = format!(
+                "grant_type=client_credentials&client_id={app}&client_secret={secret}&scope={ORDERS_API}/.default"
+            );
+            let headers = [("Content-Type", "application/x-www-form-urlencoded")];
+            let (status, _, body) =
+                http_raw(srv.http_addr, "POST", &v2, &headers, form.as_bytes()).await;
+            assert_eq!(status, 200, "{body}");
+            let token: TokenResponse = serde_json::from_str(&body).expect("token");
+            let (status, body) =
+                sign_in_with_assertion(srv.http_addr, &v2, app, &token.access_token).await;
+            assert_eq!(status, 401, "{app}: {body}");
+            assert!(body.contains("AADSTS700027"), "{body}");
+        }
+
+        let base = format!("http://{}", srv.http_addr);
+        let assertion = |aud: Value| {
+            let claims = json!({ "aud": aud, "sub": NO_OBJECT_ID, "issuer": NO_OBJECT_ID });
+            mint_token(srv.admin_addr, claims)
+        };
+        for tenant in [
+            TID,
+            "contoso-local",
+            "contoso.local",
+            "common",
+            "organizations",
+        ] {
+            for version in ["oauth2/v2.0/token", "oauth2/token"] {
+                let path = format!("/{tenant}/{version}");
+                for aud in [
+                    format!("{base}{path}"),
+                    format!("{base}/{}/{version}/", TID.to_uppercase()),
+                ] {
+                    let jwt = assertion(json!(aud)).await;
+                    let (status, body) =
+                        sign_in_with_assertion(srv.http_addr, &path, NO_OBJECT_ID, &jwt).await;
+                    assert_eq!(status, 200, "{path} {aud}: {body}");
+                }
+            }
+        }
+
+        for aud in [
+            format!("https://login.example/{TID}/oauth2/v2.0/token"),
+            format!("{base}/other/oauth2/v2.0/token"),
+            format!("{base}/{TID}/v2.0"),
+            base.clone(),
+            NO_OBJECT_ID.to_owned(),
+            WORKLOAD_IDENTITY_AUDIENCE.to_owned(),
+        ] {
+            let jwt = assertion(json!(aud)).await;
+            let (status, _) = sign_in_with_assertion(srv.http_addr, &v2, NO_OBJECT_ID, &jwt).await;
+            assert_eq!(status, 401, "{aud}");
+        }
         srv.stop().await;
     });
 }

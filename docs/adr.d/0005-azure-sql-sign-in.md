@@ -76,9 +76,9 @@ Consequences:
 - Azguard names groups `group-<id>`, so `CREATE USER` must use that name.
 - Apps that call Graph routes with a token for another service now get 401.
 - The `Host` header decides part of the audience check. A caller can name another
-  service there and present that service's token. The host name check in #23 closes
-  this for public names such as `vault.azure.net`, but not for private names such as
-  `vault.internal`.
+  service there and present that service's token. The listener refuses public names
+  such as `vault.azure.net` unless they are configured, but accepts private names such
+  as `vault.internal`.
 
 ## Verification criteria
 
@@ -103,9 +103,6 @@ All 30 checks passed on 23 December 2026.
 | `SELECT @@VERSION` | Microsoft SQL Azure (RTM) - 12.0.2000.8, built 8 December 2026 |
 | Client | Microsoft.Data.SqlClient 6.1.8 on .NET SDK 10.0.405 |
 | Podman | 6.2.1, Linux x64 |
-
-The run doesn't include the host name check in #23. It must be repeated once that is
-on `main`.
 
 Not tested:
 

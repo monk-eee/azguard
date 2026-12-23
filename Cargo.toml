@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -17,17 +17,17 @@ publish = ["crates-io"]
 
 [workspace.dependencies]
 # Internal workspace crate (exact versioned path pin for publish readiness).
-azguard-oidc = { version = "=0.2.0", path = "crates/azguard-oidc" }
+azguard-oidc = { version = "=0.2.1", path = "crates/azguard-oidc" }
 
 # Published Azuniverse platform crates (exact pins; never git dependencies).
-azuniverse-bench = { version = "=0.3.0" }
-azuniverse-clock = { version = "=0.3.0", default-features = false }
-azuniverse-faults = { version = "=0.3.0" }
-azuniverse-identity = { version = "=0.3.0" }
-azuniverse-runtime = { version = "=0.3.0" }
-azuniverse-seed = { version = "=0.3.0", default-features = false }
-azuniverse-store = { version = "=0.3.0" }
-azuniverse-tls = { version = "=0.3.0" }
+azuniverse-bench = { version = "=0.3.4" }
+azuniverse-clock = { version = "=0.3.4", default-features = false }
+azuniverse-faults = { version = "=0.3.4" }
+azuniverse-identity = { version = "=0.3.4" }
+azuniverse-runtime = { version = "=0.3.4" }
+azuniverse-seed = { version = "=0.3.4", default-features = false }
+azuniverse-store = { version = "=0.3.4" }
+azuniverse-tls = { version = "=0.3.4" }
 
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "http2", "json", "query", "tokio"] }
 base64 = "0.23"
@@ -36,6 +36,7 @@ num-bigint = "0.5"
 num-integer = "0.1"
 num-traits = "0.2"
 ohno = { version = "0.5", default-features = false, features = ["app-err"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }

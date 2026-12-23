@@ -88,6 +88,8 @@ fn tls_generate_serves_https_discovery_and_jwks() {
             managed_identity_secret: None,
             managed_identity_roles: Vec::new(),
             graph_shim: false,
+            allow_hosts: Vec::new(),
+            admin_access: Default::default(),
             allow_remote_admin_mint: false,
             host_admin_url: None,
             shutdown_on_stdin_eof: false,
@@ -184,6 +186,8 @@ fn fault_injection_overrides_jwks_and_clears_cleanly() {
             managed_identity_secret: None,
             managed_identity_roles: Vec::new(),
             graph_shim: false,
+            allow_hosts: Vec::new(),
+            admin_access: Default::default(),
             allow_remote_admin_mint: false,
             host_admin_url: None,
             shutdown_on_stdin_eof: false,
@@ -234,6 +238,72 @@ fn fault_injection_overrides_jwks_and_clears_cleanly() {
         let (status, _, _) = http_raw(srv.http_addr, "GET", &jwks_path, &[], b"").await;
         assert_eq!(status, 200);
 
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn names_in_a_supplied_certificate_are_answered() {
+    boot_test(async {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dir_path = std::fs::canonicalize(dir.path()).expect("canonical tempdir");
+        let (cert, key) = (dir_path.join("cert.pem"), dir_path.join("key.pem"));
+        let issued = rcgen::generate_simple_self_signed(vec!["login.example".to_owned()])
+            .expect("certificate");
+        std::fs::write(&cert, issued.cert.pem()).expect("write cert");
+        std::fs::write(&key, issued.signing_key.serialize_pem()).expect("write key");
+
+        let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
+        let runtime = cli
+            .runtime
+            .resolve(&RuntimeDefaults {
+                admin_port: 0,
+                location: std::path::PathBuf::from("./data"),
+            })
+            .expect("runtime");
+        let opts = ServerOptions {
+            runtime,
+            port: 0,
+            public_url: None,
+            tls: Some(azuniverse_tls::Settings::Pem { cert, key }),
+            tls_hosts: Vec::new(),
+            managed_identity: false,
+            managed_identity_secret: None,
+            managed_identity_roles: Vec::new(),
+            graph_shim: false,
+            allow_hosts: Vec::new(),
+            admin_access: Default::default(),
+            allow_remote_admin_mint: false,
+            host_admin_url: None,
+            shutdown_on_stdin_eof: false,
+        };
+        let srv = start_server(&opts, Arc::new(SystemClock), None)
+            .await
+            .expect("start with a supplied certificate");
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(issued.cert.der().clone()).expect("trust");
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client));
+        for (host, expected) in [("login.example", "200"), ("other.example", "403")] {
+            let tcp = TcpStream::connect(srv.http_addr).await.expect("tcp");
+            let name = ServerName::try_from("login.example").expect("name");
+            let mut tls = connector.connect(name, tcp).await.expect("tls");
+            let request = format!(
+                "GET /common/discovery/keys HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            );
+            tls.write_all(request.as_bytes()).await.expect("write");
+            let mut raw = Vec::new();
+            tls.read_to_end(&mut raw).await.expect("read");
+            let reply = String::from_utf8(raw).expect("utf8");
+            assert_eq!(reply.split(' ').nth(1), Some(expected), "{host}");
+        }
         srv.stop().await;
     });
 }

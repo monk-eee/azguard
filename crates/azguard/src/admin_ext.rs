@@ -24,10 +24,13 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub(crate) const MAX_ADMIN_BODY_BYTES: usize = 32 * 1024;
 const CONTENT_TYPE_JSON: &str = "application/json";
+/// How long a refused caller has to finish sending its body.
+const DISCARD_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Shared state for Azguard admin extension routes.
 #[derive(Clone)]
@@ -159,9 +162,11 @@ async fn check_write(State(allowed): State<bool>, request: Request, next: Next) 
 }
 
 /// Reads the body of a refused request. Closing a socket with unread data resets the
-/// connection on Windows, and the caller never sees the error.
-async fn discard_body(request: Request) {
-    let _ = to_bytes(request.into_body(), MAX_ADMIN_BODY_BYTES).await;
+/// connection on Windows, and the caller never sees the error. Gives up after
+/// [`DISCARD_TIMEOUT`], so a caller that never sends its body can't delay shutdown.
+pub(crate) async fn discard_body(request: Request) {
+    let body = to_bytes(request.into_body(), MAX_ADMIN_BODY_BYTES);
+    let _ = tokio::time::timeout(DISCARD_TIMEOUT, body).await;
 }
 
 #[derive(Deserialize)]

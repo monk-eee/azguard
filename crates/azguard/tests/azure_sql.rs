@@ -145,6 +145,8 @@ where
             managed_identity_secret: Some("test-mi-header".to_owned()),
             managed_identity_roles: Vec::new(),
             graph_shim: true,
+            allow_hosts: Vec::new(),
+            admin_access: Default::default(),
             allow_remote_admin_mint: false,
             host_admin_url: None,
             shutdown_on_stdin_eof: false,
@@ -632,6 +634,17 @@ fn graph_takes_only_tokens_for_graph_or_for_azguard_itself() {
             let userinfo = format!("/{TID}/oidc/userinfo");
             assert_eq!(lab.send("GET", &userinfo, &headers, "").await.0, 200);
         }
+
+        // Naming a public service in `Host` doesn't make its tokens Azguard's own.
+        let vault = lab
+            .mint(json!({ "audience": "http://vault.azure.net" }))
+            .await;
+        let auth = bearer(&vault);
+        let headers = [
+            ("Authorization", auth.as_str()),
+            ("Host", "vault.azure.net"),
+        ];
+        assert_eq!(lab.send("GET", "/v1.0/users", &headers, "").await.0, 403);
 
         // Azguard's address is both the name in the request and the configured URL.
         for audience in ["http://identity.example.internal", own.as_str()] {

@@ -18,7 +18,7 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Status
 
-**[`v0.1.3`](https://github.com/monk-eee/azguard/releases/tag/v0.1.3) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.1.3`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.2.1`](https://github.com/monk-eee/azguard/releases/tag/v0.2.1) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.2.1`, and 6 signed native binaries on GitHub Releases).**
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
@@ -44,7 +44,7 @@ Or run the multi-arch distroless container from GHCR (no Rust toolchain required
 
 ```sh
 docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 \
-  ghcr.io/monk-eee/azguard:0.1.3
+  ghcr.io/monk-eee/azguard:0.2.1
 ```
 
 Or run from source:
@@ -68,7 +68,7 @@ For durable state, pass `--location ./data`. To pre-seed tenants, apps, secrets,
 
 ## Interoperability with Azuniverse
 
-Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.0`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
+Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.4`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
 
 ```sh
 # Start Azguard with your tenant/app/role topology
@@ -85,11 +85,11 @@ Then point any combination of resource emulators at Azguard's live JWKS URL (`ht
 
 | Product | Azure service | Default ports | Latest |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.0` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.4` |
 | **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.2` |
-| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.0` |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.3` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.2` |
-| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.1.3` |
+| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.2.1` |
 | **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.2` |
 
 ## Use with Azure SQL
@@ -126,7 +126,7 @@ Then:
   ```
 
 - **Trust Azguard's certificate** by copying its CA into `/var/opt/mssql/security/ca-certificates/` in the SQL container.
-- **Send `login.windows.net` to Azguard, for the SQL container only.** `CREATE USER ... FROM EXTERNAL PROVIDER` uses that fixed name, so Azguard's certificate must cover it too. Signing in doesn't need it.
+- **Send `login.windows.net` to Azguard, for the SQL container only.** `CREATE USER ... FROM EXTERNAL PROVIDER` uses that fixed name, so Azguard's certificate must cover it too: with `--tls-generate`, pass `--tls-host login.windows.net` and `--tls-host` with Azguard's own name, or supply a certificate that covers both. Otherwise Azguard answers `login.windows.net` with 403. Signing in doesn't need this.
 - **Keep Azguard's keys** with `--location`. The engine caches them, so if Azguard restarts with new keys, sign-in fails until SQL restarts.
 
 You don't need to register Azure SQL itself. Azguard names groups `group-<id>`, so use that name in `CREATE USER`. [ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md) lists what is and isn't tested, and [tests/azure-sql](tests/azure-sql/README.md) runs the checks.
@@ -143,7 +143,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       azguard:
-        image: ghcr.io/monk-eee/azguard:0.1.3
+        image: ghcr.io/monk-eee/azguard:0.2.1
         ports:
           - 10050:10050
           - 10051:10051
@@ -173,7 +173,7 @@ pool:
 resources:
   containers:
     - container: azguard
-      image: ghcr.io/monk-eee/azguard:0.1.3
+      image: ghcr.io/monk-eee/azguard:0.2.1
       ports:
         - 10050:10050
         - 10051:10051

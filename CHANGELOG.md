@@ -6,17 +6,6 @@ All notable changes to Azguard are documented in this file.
 
 ### Security
 
-- **Admin changes need the same opt-in as minting.** Key rotation, token
-  revocation and device code approval or denial now return 403 on a
-  non-loopback bind unless you pass `--allow-remote-admin-mint`. Before, only
-  minting and directory changes did. The container image passes the flag, so
-  its default command isn't affected.
-- **Admin POSTs that change something must send `Content-Type: application/json`,**
-  even with an empty body. Other requests get 415. This covers `/admin/*`,
-  `/clock/*` and `/faults`, but not `/admin/tokens/verify`. Add
-  `-H "Content-Type: application/json"` to scripts that call, for example,
-  `POST /admin/keys/rotate` without a body. `azguard keys rotate` sends it from
-  this version, so use a CLI at least as new as the server.
 - **Graph routes accept only tokens for Microsoft Graph or for Azguard itself.**
   This can break apps that call `--graph-shim` routes such as `/v1.0/me` with
   another token. Before, a token for Key Vault or any other service could list
@@ -60,10 +49,60 @@ All notable changes to Azguard are documented in this file.
 - An `eq` filter on a field Azguard can't filter by returns 400 and lists the fields you can use. This covers users, groups, applications and service principals.
 - `/admin/tokens/mint` and `azguard token mint` issue v1.0 tokens for Azure SQL with the audience `https://database.windows.net/`. An explicit `version` in the request still wins.
 
+## [0.2.1] - 2026-12-23
+
+### Security
+
+- **Azguard refuses admin requests from other websites.** Upgrade if you run
+  Azguard 0.2.0 or earlier. On loopback, the admin listener answers
+  `localhost`, `127.0.0.1` and `[::1]`. On any other address, as in the
+  container image, it also answers IP addresses, single-label names and private
+  suffixes, so `http://azguard:10051/admin/tokens/mint` works from another
+  container without a new flag. For any other name, use
+  `--allow-admin-host NAME` or a comma-separated `AZGUARD_ALLOW_ADMIN_HOST`.
+  Refusals are JSON with status 403. `/healthz` and `/readyz` answer any name
+  when the request has no `Origin` header.
+- **The `/device` page only takes answers from itself.** Azguard refuses a
+  device code approval or denial that another website posts. Behind a proxy that
+  changes `Host`, set `--public-url` to the address people open.
+- **Admin changes need the same opt-in as minting.** Key rotation, token
+  revocation and device code approval or denial now return 403 on a
+  non-loopback bind unless you pass `--allow-remote-admin-mint`. Before, only
+  minting and directory changes did. The container image passes the flag, so
+  its default command isn't affected.
+- **Admin POSTs that change something must send `Content-Type: application/json`,**
+  even with an empty body. Other requests get 415. This covers `/admin/*`,
+  `/clock/*` and `/faults`, but not `/admin/tokens/verify`. Add
+  `-H "Content-Type: application/json"` to scripts that call, for example,
+  `POST /admin/keys/rotate` without a body. `azguard keys rotate` sends it from
+  this version, so use a CLI at least as new as the server.
+- **The sign-in and token listener refuses names it doesn't know.** It answers
+  `localhost`, IP addresses, single-label names such as `azguard`, names ending
+  in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, and the names in
+  `--public-url`, `--tls-host` and a certificate you supply with `--tls-cert` or
+  `--tls-pfx`. Anything else gets 403. If you reach Azguard
+  by another name, start it with `--allow-host NAME` or set
+  `AZGUARD_ALLOW_HOST` to a comma-separated list.
+- **Client assertions must be for Azguard's token endpoint, as in Entra.** An
+  assertion signed by Azguard's own key now needs an `aud` that is this server's
+  token URL, such as `http://127.0.0.1:10050/<tenant>/oauth2/v2.0/token`. The v1.0
+  URL and the tenant's name or domain work too. Use the same host name you send
+  the request to. Anything else gets 401. If you create assertions with
+  `/admin/tokens/mint`, set `aud` to that URL. Workload identity tokens for
+  `api://AzureADTokenExchange` work as before.
+- **Container names with a dot may need a flag.** `azguard` and
+  `azguard.my-namespace.svc.cluster.local` work. Shorter forms such as
+  `azguard.my-namespace`, `azguard.my-namespace.svc` and Docker's
+  `container.network` look like public names, so add them with `--allow-host` for
+  sign-in and `--allow-admin-host` for the admin port.
+
 ### Fixed
 
-- On Windows, a refused admin request could drop the connection instead of
-  returning its 403 or 415 error.
+- On Windows, a refused POST could drop the connection instead of returning its
+  error. Azguard now reads the request body first, for up to two seconds and 32 KiB. This
+  covers the admin errors about `--allow-remote-admin-mint` and `Content-Type`,
+  and both refusals on the sign-in and token listener. An admin POST refused for
+  its host name or `Origin` can still drop the connection on Windows.
 
 ## [0.2.0] - 2026-12-20
 

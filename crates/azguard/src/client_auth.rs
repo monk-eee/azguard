@@ -14,7 +14,8 @@ const CLOCK_SKEW_SECS: i64 = 300;
 /// Accepts an assertion signed by one of the app's registered certificates, by Azguard's own
 /// key (`private_key_jwt`), or by a federated workload identity.
 ///
-/// `token_endpoints` are the URLs the assertion's audience may name for this request.
+/// `token_endpoints` are the URLs the assertion's audience may name for this request. Only a
+/// federated workload identity may name `api://AzureADTokenExchange` instead.
 pub(crate) async fn verify_client_assertion(
     state: &HttpState,
     caller: &ApplicationRecord,
@@ -53,17 +54,22 @@ pub(crate) async fn verify_client_assertion(
     let sub = text(&claims, "sub");
     let iss = text(&claims, "iss");
 
+    let for_token_endpoint = has_audience(&claims, |aud| names_endpoint(aud, token_endpoints));
+
     // 1. Standard private_key_jwt (iss == client_id || sub == client_id).
-    if sub.eq_ignore_ascii_case(&caller.client_id) || iss.eq_ignore_ascii_case(&caller.client_id) {
+    if for_token_endpoint
+        && (sub.eq_ignore_ascii_case(&caller.client_id)
+            || iss.eq_ignore_ascii_case(&caller.client_id))
+    {
         return Ok(());
     }
 
     // 2. AKS / Azure Workload Identity Federation (`api://AzureADTokenExchange` or token endpoint).
     if !caller.federated_subjects.is_empty() {
-        let aud_matches = has_audience(&claims, |aud| {
-            aud.eq_ignore_ascii_case(WORKLOAD_IDENTITY_AUDIENCE)
-                || names_endpoint(aud, token_endpoints)
-        });
+        let aud_matches = for_token_endpoint
+            || has_audience(&claims, |aud| {
+                aud.eq_ignore_ascii_case(WORKLOAD_IDENTITY_AUDIENCE)
+            });
         let sub_matches = caller.federated_subjects.iter().any(|s| s == sub);
         let iss_matches = caller.federated_issuers.is_empty()
             || caller.federated_issuers.iter().any(|allowed| {
