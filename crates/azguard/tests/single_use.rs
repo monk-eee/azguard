@@ -11,7 +11,9 @@ use azguard::http_grants::{
 use azguard::seed::apply_seed_file;
 use azguard::store::GuardStore;
 use azguard::store_enterprise::RevocationSubject;
-use azguard::store_grants::{NewAuthCode, REFRESH_TOKEN_KEEP_SECS, RefreshOutcome};
+use azguard::store_grants::{
+    AuthCodeOutcome, DevicePollOutcome, NewAuthCode, REFRESH_TOKEN_KEEP_SECS, RefreshOutcome,
+};
 use azuniverse_clock::Clock;
 use azuniverse_runtime::exec;
 use azuniverse_store::Location;
@@ -471,5 +473,55 @@ async fn a_revocation_stops_refresh_tokens_from_the_same_second_but_not_new_ones
 
         let after = lab.ticket(Kind::RefreshToken).await;
         assert_eq!(refresh(&after).await.0, StatusCode::OK, "{subject:?}");
+    }
+}
+
+/// Each kind of new code also cleans up, because some sign-ins never ask for a refresh token.
+#[tokio::test(flavor = "multi_thread")]
+async fn codes_are_deleted_a_day_after_they_have_expired() {
+    for trigger in [Kind::AuthCode, Kind::DeviceCode] {
+        let lab = Lab::new().await;
+        let store = &lab.state.store;
+        let used = lab.ticket(Kind::AuthCode).await;
+        let unused = lab.ticket(Kind::AuthCode).await;
+        let device = lab.ticket(Kind::DeviceCode).await;
+        assert_eq!(
+            redeem(lab.state.clone(), Kind::AuthCode, used.clone()).await,
+            200
+        );
+
+        lab.clock.advance(86_400);
+        lab.ticket(trigger).await;
+        let outcomes = (
+            store.consume_auth_code(&used).await.unwrap(),
+            store.consume_auth_code(&unused).await.unwrap(),
+            store.find_device_code(&device).await.unwrap(),
+        );
+        assert!(
+            matches!(
+                outcomes,
+                (
+                    AuthCodeOutcome::AlreadyUsed,
+                    AuthCodeOutcome::Expired,
+                    DevicePollOutcome::Expired
+                )
+            ),
+            "{trigger:?}: {outcomes:?}"
+        );
+
+        lab.clock.advance(3600);
+        lab.ticket(trigger).await;
+        for code in [&used, &unused] {
+            let outcome = store.consume_auth_code(code).await.unwrap();
+            assert!(
+                matches!(outcome, AuthCodeOutcome::NotFound),
+                "{trigger:?}: {outcome:?}"
+            );
+        }
+        let outcome = store.find_device_code(&device).await.unwrap();
+        assert!(
+            matches!(outcome, DevicePollOutcome::NotFound),
+            "{trigger:?}: {outcome:?}"
+        );
     }
 }

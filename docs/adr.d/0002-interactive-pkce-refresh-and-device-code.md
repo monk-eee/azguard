@@ -37,8 +37,9 @@ CLIs also rely on Entra ID v2.0 interactive and delegated grants:
      in the same `family_id` and fails closed with `invalid_grant`.
    - A family's rows, used ones included, are deleted one day after its last
      token has expired. Deleting a used token sooner would hide its replay while
-     a successor still works. The day allows for clock corrections. The clean-up
-     runs with a new sign-in, at most once an hour.
+     a successor still works. The day allows for clock corrections. Authorization
+     and device codes are deleted one day after they have expired. The clean-up
+     runs with a new code or sign-in, at most once an hour.
 3. **Zero-dependency embedded persona UI (`azguard::login_ui`):**
    - `GET /{tenant}/oauth2/v2.0/authorize` renders an HTML-escaped local "Pick a
      Persona" form listing seeded tenant users; `POST` mints an auth code and

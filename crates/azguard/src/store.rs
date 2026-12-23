@@ -251,8 +251,8 @@ pub struct KeyRingEntry {
 pub struct GuardStore {
     pub(crate) store: Store,
     pub(crate) clock: Arc<dyn Clock>,
-    /// When old refresh tokens were last deleted, in seconds.
-    pub(crate) refresh_tokens_cleaned: Arc<AtomicI64>,
+    /// When old codes and refresh tokens were last deleted, in seconds.
+    pub(crate) cleaned: Arc<AtomicI64>,
 }
 
 impl GuardStore {
@@ -272,7 +272,7 @@ impl GuardStore {
         let guard = Self {
             store,
             clock,
-            refresh_tokens_cleaned: Arc::default(),
+            cleaned: Arc::default(),
         };
         guard.ensure_defaults().await?;
         Ok(guard)
@@ -417,11 +417,20 @@ impl GuardStore {
     ///
     /// Returns [`StoreError`] on read failure.
     pub async fn active_signing_key(&self) -> Result<Option<RsaSigningKey>, StoreError> {
-        let keys = self.load_keys().await?;
-        Ok(keys
-            .into_iter()
-            .find(|k| k.state == KeyState::Active)
-            .map(|k| k.key))
+        let row = self
+            .store
+            .read(|tx| -> Result<Option<(String, Vec<u8>)>, StoreError> {
+                Ok(tx
+                    .query_row(
+                        "SELECT kid, pkcs8_der FROM signing_keys
+                         WHERE state = 'active' ORDER BY created_at_ms DESC LIMIT 1",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?)
+            })
+            .await??;
+        Ok(row.and_then(|(kid, der)| RsaSigningKey::from_pkcs8(der, Some(kid)).ok()))
     }
 
     /// Inserts or updates a tenant record idempotently.

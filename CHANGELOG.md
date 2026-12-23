@@ -6,6 +6,15 @@ All notable changes to Azguard are documented in this file.
 
 ### Fixed
 
+- **Old sign-in codes and device codes no longer pile up in the database.** Azguard now
+  deletes them one day after they have expired, used or not.
+- **Signing in no longer gets slower with every key rotation.** Azguard loaded all signing
+  keys for each sign-in. Now it loads only the one it signs with.
+
+## [0.3.2] - not released yet
+
+### Fixed
+
 - **An interrupted sign-in can be tried again.** Azguard used up the sign-in code, device
   code or refresh token first and made the new tokens afterwards. If a request stopped in
   between, for example because the client disconnected, the code was gone. With a refresh

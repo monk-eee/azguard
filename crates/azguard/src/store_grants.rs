@@ -18,7 +18,10 @@ pub const DEVICE_CODE_TTL_SECS: i64 = 900;
 /// stolen, and all of that session's tokens must stop working. That needs the used ones too.
 /// The extra day allows for corrections of the clock.
 pub const REFRESH_TOKEN_KEEP_SECS: i64 = 86_400;
-const REFRESH_TOKEN_CLEANUP_INTERVAL_SECS: u64 = 3600;
+/// How long codes are kept after they have expired, used or not. Until then, the answer says
+/// that a code was used or has expired, and the clock can be corrected.
+const CODE_KEEP_SECS: i64 = 86_400;
+const CLEANUP_INTERVAL_SECS: u64 = 3600;
 
 /// Stored authorization code metadata returned on atomic single-use consumption.
 #[derive(Debug, Clone)]
@@ -113,6 +116,15 @@ pub struct IssuedDeviceCode {
 }
 
 impl GuardStore {
+    fn cleanup_is_due(&self, now: i64) -> bool {
+        let cleaned = self.cleaned.load(Ordering::Relaxed);
+        let due = now.abs_diff(cleaned) >= CLEANUP_INTERVAL_SECS;
+        if due {
+            self.cleaned.store(now, Ordering::Relaxed);
+        }
+        due
+    }
+
     /// Lists all seeded user personas in `tenant_id`.
     ///
     /// # Errors
@@ -146,7 +158,8 @@ impl GuardStore {
             .await?
     }
 
-    /// Creates a new single-use authorization code, persisting only its SHA-256 hash.
+    /// Creates a new single-use authorization code, persisting only its SHA-256 hash. Like
+    /// every new code or refresh token, it may also delete old ones, at most once an hour.
     ///
     /// # Errors
     ///
@@ -158,9 +171,14 @@ impl GuardStore {
             Uuid::new_v4().simple()
         );
         let code_hash = sha256_hex(&raw_code);
-        let expires_at = (self.clock.now_millis() / 1000) + AUTH_CODE_TTL_SECS;
+        let now = self.clock.now_millis() / 1000;
+        let expires_at = now + AUTH_CODE_TTL_SECS;
+        let clean = self.cleanup_is_due(now);
         self.store
             .write(move |tx| -> Result<(), StoreError> {
+                if clean {
+                    delete_old_grants(tx, now)?;
+                }
                 tx.execute(
                     "INSERT INTO auth_codes (
                         code_hash, tenant_id, client_id, user_oid, redirect_uri, scope,
@@ -327,8 +345,7 @@ impl GuardStore {
             .await?
     }
 
-    /// Creates a new refresh token family and persists only the SHA-256 hash. At most once an
-    /// hour, it also deletes families that ended more than [`REFRESH_TOKEN_KEEP_SECS`] ago.
+    /// Creates a new refresh token family and persists only the SHA-256 hash.
     ///
     /// # Errors
     ///
@@ -354,20 +371,11 @@ impl GuardStore {
         let cid = client_id.to_owned();
         let oid = user_oid.to_owned();
         let sc = scope.to_owned();
-        let cleaned = self.refresh_tokens_cleaned.load(Ordering::Relaxed);
-        let clean = now.abs_diff(cleaned) >= REFRESH_TOKEN_CLEANUP_INTERVAL_SECS;
-        if clean {
-            self.refresh_tokens_cleaned.store(now, Ordering::Relaxed);
-        }
+        let clean = self.cleanup_is_due(now);
         self.store
             .write(move |tx| -> Result<(), StoreError> {
                 if clean {
-                    tx.execute(
-                        "DELETE FROM refresh_tokens WHERE family_id IN (
-                            SELECT family_id FROM refresh_tokens
-                            GROUP BY family_id HAVING MAX(expires_at_secs) < ?1)",
-                        params![now - REFRESH_TOKEN_KEEP_SECS],
-                    )?;
+                    delete_old_grants(tx, now)?;
                 }
                 tx.execute(
                     "INSERT INTO refresh_tokens (
@@ -517,13 +525,18 @@ impl GuardStore {
         let dc_hash = sha256_hex(&device_code);
         let raw_hex = Uuid::new_v4().simple().to_string().to_uppercase();
         let user_code = format!("{}-{}", &raw_hex[..4], &raw_hex[4..8]);
-        let expires_at = (self.clock.now_millis() / 1000) + DEVICE_CODE_TTL_SECS;
+        let now = self.clock.now_millis() / 1000;
+        let expires_at = now + DEVICE_CODE_TTL_SECS;
+        let clean = self.cleanup_is_due(now);
         let tid = tenant_id.to_owned();
         let cid = client_id.to_owned();
         let sc = scope.to_owned();
         let uc = user_code.clone();
         self.store
             .write(move |tx| -> Result<(), StoreError> {
+                if clean {
+                    delete_old_grants(tx, now)?;
+                }
                 tx.execute(
                     "INSERT INTO device_codes (
                         device_code_hash, user_code, tenant_id, client_id, scope,
@@ -594,6 +607,22 @@ impl GuardStore {
             })
             .await?
     }
+}
+
+fn delete_old_grants(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM refresh_tokens WHERE family_id IN (
+            SELECT family_id FROM refresh_tokens
+            GROUP BY family_id HAVING MAX(expires_at_secs) < ?1)",
+        params![now - REFRESH_TOKEN_KEEP_SECS],
+    )?;
+    for delete in [
+        "DELETE FROM auth_codes WHERE expires_at_secs < ?1",
+        "DELETE FROM device_codes WHERE expires_at_secs < ?1",
+    ] {
+        tx.execute(delete, params![now - CODE_KEEP_SECS])?;
+    }
+    Ok(())
 }
 
 fn device_code_state(
