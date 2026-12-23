@@ -18,7 +18,15 @@ All notable changes to Azguard are documented in this file.
 - **Old refresh tokens no longer pile up in the database.** Azguard never deleted them.
   Now it deletes a session's tokens one day after the last of them has expired: 15 days
   after the last use, with the default lifetime of 14 days. Until then it keeps used
-  tokens too, so that it can still end the session if someone uses a stolen one.
+  tokens too, so that it can still end the session if someone uses a stolen one. If
+  someone signs in while the test clock is far ahead, sessions that have expired by then
+  are deleted, and don't come back when the clock is set back.
+
+### Changed
+
+- **For users of the azguard crate:** `RefreshOutcome` has a new variant,
+  `SessionRevoked`, so a `match` that lists every variant needs one more arm. It's now
+  `#[non_exhaustive]`: add a `_` arm.
 
 ## [0.3.1] - 2026-12-24
 

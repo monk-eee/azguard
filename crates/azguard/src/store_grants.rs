@@ -79,6 +79,7 @@ pub struct UserGrant {
 
 /// Outcome of rotating a refresh token (enforcing family revocation on replay).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum RefreshOutcome {
     Rotated(RefreshTokenRecord),
     NotFound,
