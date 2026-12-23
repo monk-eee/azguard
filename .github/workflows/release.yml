@@ -108,6 +108,14 @@ jobs:
             exit 1
           fi
           echo "verified: $actual"
+      - name: Refuse a Linux binary that needs glibc newer than 2.35
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          needed=$(readelf --version-info "$RELEASE_BINARY" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | cut -d_ -f2 | sort -V | tail -1)
+          echo "This binary needs glibc $needed"
+          test -n "$needed"
+          dpkg --compare-versions "$needed" le 2.35
       - name: Package native binary archive with license texts
         run: python packaging/release.py archive --target "${{ env.RELEASE_TARGET }}" --binary "${{ env.RELEASE_BINARY }}" --output dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -176,6 +184,8 @@ jobs:
     needs: [metadata, bundle]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     permissions:
       contents: write
       packages: write
@@ -185,6 +195,17 @@ jobs:
       IMAGE: ${{ needs.metadata.outputs.image }}
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
     steps:
+      - name: Stop if this version is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Rerunning every job makes a different build. A failed lookup stops here too.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
+          if grep -Fxq "$GITHUB_REF_NAME" <<< "$releases"; then
+            echo "::error::$GITHUB_REF_NAME is already released. Publish a new version instead"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -223,9 +244,7 @@ jobs:
           target: prebuilt
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
-            ${{ env.IMAGE }}:latest
+          tags: ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           sbom: true
           provenance: mode=max
@@ -247,3 +266,40 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --notes-file release-notes/release-notes.md --generate-notes \
             --title "Azguard $RELEASE_VERSION" "${flags[@]}" dist/*
+
+  # Its own job, so a failure here can be rerun. The publish job can't: the version is released.
+  latest:
+    needs: [metadata, publish]
+    if: ${{ !contains(needs.metadata.outputs.version, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.metadata.outputs.image }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Point latest at this image if it's the newest stable release
+        run: |
+          set -euo pipefail
+          stable=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$')
+          if ! grep -Fxq "$GITHUB_REF_NAME" <<< "$stable"; then
+            echo "::error::GitHub doesn't list $GITHUB_REF_NAME yet, rerun this job"
+            exit 1
+          fi
+          newest=$(sort -V <<< "$stable" | tail -1)
+          if [[ "$newest" != "$GITHUB_REF_NAME" ]]; then
+            echo "::notice::latest stays where it is: $newest is newer than $GITHUB_REF_NAME"
+            exit 0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y skopeo
+          skopeo copy --all --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:latest"
