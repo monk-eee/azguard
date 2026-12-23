@@ -17,7 +17,8 @@ use azguard_oidc::oauth::{
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-/// Handles Entra On-Behalf-Of (`jwt-bearer` with `requested_token_use=on_behalf_of`).
+/// Handles Entra On-Behalf-Of (`jwt-bearer` with `requested_token_use=on_behalf_of`). The
+/// client needs its secret, unless a `client_assertion` already proved who it is.
 pub async fn handle_obo_grant(
     state: &HttpState,
     tenant: &TenantRecord,
@@ -25,6 +26,7 @@ pub async fn handle_obo_grant(
     form: &HashMap<String, String>,
     basic_id: Option<&str>,
     basic_secret: Option<&str>,
+    client_is_proven: bool,
 ) -> Response<Body> {
     let requested_use = form
         .get("requested_token_use")
@@ -86,28 +88,30 @@ pub async fn handle_obo_grant(
             ),
         );
     };
-    let provided_secret = form
-        .get("client_secret")
-        .map(String::as_str)
-        .or(basic_secret)
-        .filter(|s| !s.is_empty());
-    let Some(expected_secret) = middle_tier.client_secret.as_deref() else {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            &OAuthErrorBody::invalid_client_secret(now_iso(state.clock.as_ref())),
-        );
-    };
-    let Some(provided_secret) = provided_secret else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::missing_parameter("client_secret", now_iso(state.clock.as_ref())),
-        );
-    };
-    if !constant_time_eq(provided_secret.as_bytes(), expected_secret.as_bytes()) {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            &OAuthErrorBody::invalid_client_secret(now_iso(state.clock.as_ref())),
-        );
+    if !client_is_proven {
+        let provided_secret = form
+            .get("client_secret")
+            .map(String::as_str)
+            .or(basic_secret)
+            .filter(|s| !s.is_empty());
+        let Some(expected_secret) = middle_tier.client_secret.as_deref() else {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                &OAuthErrorBody::invalid_client_secret(now_iso(state.clock.as_ref())),
+            );
+        };
+        let Some(provided_secret) = provided_secret else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &OAuthErrorBody::missing_parameter("client_secret", now_iso(state.clock.as_ref())),
+            );
+        };
+        if !constant_time_eq(provided_secret.as_bytes(), expected_secret.as_bytes()) {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                &OAuthErrorBody::invalid_client_secret(now_iso(state.clock.as_ref())),
+            );
+        }
     }
 
     // 2. Verify incoming user assertion signature, lifetime, audience, and CAE revocations.

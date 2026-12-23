@@ -35,8 +35,10 @@ accepts Azguard identities, but only with a proxy supplying what Azguard lacked:
 5. Let an app register certificates (`certificates` in the seed or `POST /admin/apps`)
    and sign in with an assertion signed by one, using RS256 or PS256. The issuer and
    subject must both be the client ID, the audience must be this token endpoint, and
-   the lifetime is checked with Entra's five-minute allowance. Certificates apply to
-   client credentials only. Every other grant refuses a `client_assertion`.
+   the lifetime is checked with Entra's five-minute allowance. Every grant accepts a
+   `client_assertion` under the same rules, because MSAL sends one whenever an app has
+   a certificate. An invalid one is refused before the code or token is used up. An app
+   that sends no secret and no assertion is treated as before.
 6. Serve users, groups, applications and service principals under `/v1.0/{tenant}/`.
    The tenant must match the token. Support exact `eq` filters, and `$select` in the
    order asked for. A filter on an unknown field returns 400, and an unknown field in
@@ -78,14 +80,20 @@ Consequences:
 - The `Host` header decides part of the audience check. A caller can name another
   service there and present that service's token. The listener refuses public names
   such as `vault.azure.net` unless they are configured, but accepts private names such
-  as `vault.internal`.
+  as `vault.internal`, and loopback with another port, such as `localhost:10020`.
+  [Issue #32](https://github.com/monk-eee/azguard/issues/32) tracks narrowing this.
 
 ## Verification criteria
 
 - [tests/azure_sql.rs](../../crates/azguard/tests/azure_sql.rs) copies the engine's own
-  requests. It covers rotation, every grant, unchanged audiences elsewhere, eight
+  requests. It covers rotation, every grant, unchanged audiences elsewhere, nine
   refused assertions, a forged signature, tenant mismatch, Graph audiences, filters
-  and an upgrade from migration 4.
+  and an upgrade from migration 4. Every grant takes a valid certificate, workload
+  identity or Azguard-signed assertion, and refuses invalid ones without using up the
+  code or token.
+- [tests/msal-certificate](../../tests/msal-certificate/run.py) must pass with MSAL.NET,
+  MSAL for Python and Azure Identity: sign-in with a code, renewal, on-behalf-of and
+  client credentials. It runs in CI.
 - [tests/azure-sql](../../tests/azure-sql/README.md) must pass against the real engine
   with no proxy: managed identity, default credential and client secret sign-in,
   `CREATE USER` from the directory and by SID, and permissions. The engine must refuse
@@ -111,8 +119,7 @@ Not tested:
 - ARM64.
 - Docker.
 - A live Azure SQL Database.
-- A real Azure SDK certificate credential, such as `ClientCertificateCredential`. Only
-  the engine signed in with a certificate.
+- Certificate sign-in with MSAL for Java, JavaScript or Go.
 - Other drivers, such as JDBC, ODBC and Go.
 
 ## Rollout and rollback

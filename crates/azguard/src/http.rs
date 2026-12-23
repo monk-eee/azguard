@@ -1,6 +1,6 @@
 //! Entra ID OIDC discovery, RS256 JWKS, OAuth 2.0 token, and App Service Managed Identity HTTP router.
 
-use crate::client_auth::verify_client_assertion;
+use crate::client_auth::{check_client_assertion, prove_client};
 use crate::faults::maybe_inject_http_fault;
 use crate::graph_shim::{
     Collection, graph_check_member_groups, graph_collection, graph_get_group, graph_get_user,
@@ -27,9 +27,9 @@ use azguard_oidc::discovery::{
 };
 use azguard_oidc::keys::JwksDocument;
 use azguard_oidc::oauth::{
-    AZURE_SQL_AUDIENCE, DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE,
-    MANAGED_IDENTITY_PATH, OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse, V1TokenResponse,
-    constant_time_eq, extract_resource_from_scope, is_azure_sql,
+    AZURE_SQL_AUDIENCE, DEVICE_CODE_GRANT_TYPE, MANAGED_IDENTITY_PATH, OAuthErrorBody,
+    OBO_GRANT_TYPE, TokenResponse, V1TokenResponse, constant_time_eq, extract_resource_from_scope,
+    is_azure_sql,
 };
 use azuniverse_clock::Clock;
 use azuniverse_faults::Faults;
@@ -408,22 +408,27 @@ async fn handle_token(
             &OAuthErrorBody::missing_parameter("grant_type", now_iso(state.clock.as_ref())),
         );
     };
+    let (basic_id, basic_secret) = extract_basic_auth(&headers);
+    let client_id = form
+        .get("client_id")
+        .map(String::as_str)
+        .or(basic_id.as_deref())
+        .filter(|id| !id.is_empty());
     let has_assertion = form.get("client_assertion").is_some_and(|a| !a.is_empty());
-    if has_assertion
+    let endpoints = token_endpoints(&resolve_base_url(&state, &headers), &tenant, &tenant_seg);
+    // Checked before a grant uses up its code or token.
+    let proven = if has_assertion
         && matches!(
             grant_type,
             "authorization_code" | "refresh_token" | DEVICE_CODE_GRANT_TYPE | OBO_GRANT_TYPE
-        )
-    {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            &OAuthErrorBody::invalid_client_assertion(
-                "Azguard accepts client_assertion only with grant_type=client_credentials.",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
-    }
-    let (basic_id, basic_secret) = extract_basic_auth(&headers);
+        ) {
+        match prove_client(&state, &tenant, client_id, &form, &endpoints).await {
+            Ok(client) => Some(client.client_id),
+            Err(refusal) => return refusal,
+        }
+    } else {
+        None
+    };
     match grant_type {
         "client_credentials" => {}
         "authorization_code" => {
@@ -448,7 +453,8 @@ async fn handle_token(
             .await;
         }
         DEVICE_CODE_GRANT_TYPE => {
-            return handle_device_code_grant(&state, &tenant, &headers, &form).await;
+            return handle_device_code_grant(&state, &tenant, &headers, &form, proven.as_deref())
+                .await;
         }
         OBO_GRANT_TYPE => {
             return handle_obo_grant(
@@ -458,6 +464,7 @@ async fn handle_token(
                 &form,
                 basic_id.as_deref(),
                 basic_secret.as_deref(),
+                proven.is_some(),
             )
             .await;
         }
@@ -468,11 +475,7 @@ async fn handle_token(
             );
         }
     }
-    let client_id = form
-        .get("client_id")
-        .map(String::as_str)
-        .or(basic_id.as_deref());
-    let Some(client_id) = client_id.filter(|c| !c.is_empty()) else {
+    let Some(client_id) = client_id else {
         return json_response(
             StatusCode::BAD_REQUEST,
             &OAuthErrorBody::missing_parameter("client_id", now_iso(state.clock.as_ref())),
@@ -511,27 +514,11 @@ async fn handle_token(
         Err(_) => return internal_error(),
     };
 
-    if let Some(assertion) = form.get("client_assertion").filter(|a| !a.is_empty()) {
-        let assertion_type = form
-            .get("client_assertion_type")
-            .map(String::as_str)
-            .unwrap_or_default();
-        if assertion_type != JWT_BEARER_CLIENT_ASSERTION_TYPE {
-            return json_response(
-                StatusCode::UNAUTHORIZED,
-                &OAuthErrorBody::invalid_client_assertion(
-                    "Invalid client_assertion_type.",
-                    now_iso(state.clock.as_ref()),
-                ),
-            );
-        }
-        let base = resolve_base_url(&state, &headers);
-        let endpoints = token_endpoints(&base, &tenant, &tenant_seg);
-        if let Err(err_body) = verify_client_assertion(&state, &caller, assertion, &endpoints).await
-        {
-            return json_response(StatusCode::UNAUTHORIZED, err_body.as_ref());
-        }
-    } else {
+    let proven = match check_client_assertion(&state, &caller, &form, &endpoints).await {
+        Ok(proven) => proven,
+        Err(refusal) => return json_response(StatusCode::UNAUTHORIZED, refusal.as_ref()),
+    };
+    if !proven {
         let provided_secret = form
             .get("client_secret")
             .map(String::as_str)

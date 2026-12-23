@@ -16,7 +16,7 @@ Azguard is an open-source, single-binary Rust emulator for **Microsoft Entra ID 
 
 Applications keep their real production authentication middleware and SDKs — **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`), `Microsoft.Identity.Web`, MSAL (`.NET`, `Python`, `JavaScript`, `Java`, `Go`), `Azure.Identity` (`DefaultAzureCredential`), and custom RS256 JWKS validators — and point their `Instance` / `Authority` / `IDENTITY_ENDPOINT` configuration at Azguard.
 
-Azguard builds on pinned `azuniverse-*` (`=0.3.4`) platform crates for CLI plumbing, `arty` runtime bootstrap, admin/health/metrics server, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, request tracing/redaction, SQLite WAL storage, and host discovery. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
+Azguard builds on pinned `azuniverse-*` (`=0.3.5`) platform crates for CLI plumbing, `arty` runtime bootstrap, admin/health/metrics server, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, request tracing/redaction, SQLite WAL storage, and host discovery. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
 
 ---
 
@@ -96,7 +96,7 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
 - **Token Issuance (`POST /{tenant}/oauth2/v2.0/token` & v1 `/oauth2/token`):**
   - `grant_type=client_credentials`:
     - `client_secret` (constant-time verification against seeded secrets).
-    - `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` (`private_key_jwt`, certificates registered on the app & federated workload identity assertions).
+    - `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` (`private_key_jwt`, certificates registered on the app & federated workload identity assertions). The authorization code, refresh token, device code and on-behalf-of grants accept it too, and check it before they use up a code or token.
   - Full Entra v2.0 & v1.0 access token claim synthesis: `iss`, `aud` (bare GUID or `api://<guid>` per resource/version), `iat`, `nbf`, `exp` (from `azuniverse-clock`), `tid`, `oid`, `sub`, `azp`, `azpacr`, `appid`, `idtyp` (`"app"` / `"user"`), `ver` (`"2.0"` / `"1.0"`), `roles`, `scp`, `upn`, `name`, `uti`, `rh`.
   - Respects `accessTokenAcceptedVersion` (`1` or `2`) per seeded target API app registration.
   - Azure SQL Database always gets v1.0 tokens with `aud` = `https://database.windows.net/`, registered or not.
@@ -165,7 +165,7 @@ MISE 2.x / Microsoft.Identity.Web / MSAL / Azure.Identity / Rust Entra validator
                                        |
                        +---------------+---------------+
                        |                               |
-                 azguard-oidc                 azuniverse-* (=0.3.4)
+                 azguard-oidc                 azuniverse-* (=0.3.5)
            (sans-I/O Entra protocol,    (runtime, clock, store, tls, faults,
             claims, PKCE, AADSTS)        trace, seed, discovery, testkit, bench)
 ```
@@ -197,7 +197,7 @@ An FSTOP pack adds an `azguard` component providing `entra-auth/v1` (OIDC author
 
 ## 8. Persistence model (SQLite WAL)
 
-Backed by `azuniverse-store` (`=0.3.4`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`):
+Backed by `azuniverse-store` (`=0.3.5`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`):
 
 - `signing_keys`: `(kid, alg, state [active|verify_only|retired], pkcs8_der_or_path, n_b64, e_b64, x5t, created_at_ms, retired_at_ms)`.
 - `tenants`: `(tenant_id, name, domain, default_token_ttl_secs, default_refresh_ttl_secs)`.
