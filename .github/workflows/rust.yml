@@ -9,6 +9,7 @@ permissions:
 jobs:
   checks:
     name: Rust checks (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -29,11 +30,12 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
 
-  # Macs are scarce. Pull requests skip this unless they have the mac label; main
-  # and releases always run it. The name stays because main requires that check.
+  # Macs are scarce. This runs in release previews, once a night if main changed, and
+  # on pull requests with the mac label, but not on every push to main. The nightly
+  # run uses nothing else here. The name stays because main requires that check.
   mac:
     name: Rust checks (macos-latest)
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mac')
+    if: contains(github.event.pull_request.labels.*.name, 'mac') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: macos-15-intel
     timeout-minutes: 30
     env:
@@ -41,6 +43,7 @@ jobs:
     steps: *check-steps
 
   dependencies:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

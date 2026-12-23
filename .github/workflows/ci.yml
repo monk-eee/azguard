@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Only the Mac checks, see mac-due.
+  schedule:
+    - cron: '40 14 * * *'
   workflow_dispatch:
 
 permissions:
@@ -15,8 +18,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Finds out which Mac checks the newest commit on main hasn't passed yet, here or
+  # in a release preview. If GitHub doesn't say, they run.
+  mac-due:
+    name: Look for Mac checks main still needs
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+    outputs:
+      rust: ${{ steps.due.outputs.rust }}
+      audits: ${{ steps.due.outputs.audits }}
+    steps:
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?filter=all&per_page=100" \
+            --jq '.check_runs[] | select(.conclusion == "success") | .name') || passed=""
+          due() { if grep -qF "$1" <<< "$passed"; then echo false; else echo true; fi; }
+          {
+            echo "rust=$(due 'Rust checks (macos-latest)')"
+            echo "audits=$(due 'Repository audits (macos-latest)')"
+          } | tee -a "$GITHUB_OUTPUT"
+
   audits:
     name: Repository audits (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -44,21 +73,25 @@ jobs:
       - name: Test release packaging and Homebrew formula rendering
         run: python -m unittest discover -s packaging -p "test_*.py"
 
-  # Macs are scarce. Pull requests skip this unless they have the mac label; main
-  # and releases always run it. The name stays because main requires that check.
+  # Macs are scarce. This runs once a night if main changed, and on pull requests with
+  # the mac label. The name stays because main requires that check.
   mac-audits:
     name: Repository audits (macos-latest)
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'mac')
+    needs: mac-due
+    if: ${{ !cancelled() && needs.mac-due.outputs.audits != 'false' && (contains(github.event.pull_request.labels.*.name, 'mac') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') }}
     runs-on: macos-15-intel
     timeout-minutes: 10
     steps: *audit-steps
 
   rust:
     name: Rust
+    needs: mac-due
+    if: ${{ !cancelled() && needs.mac-due.outputs.rust != 'false' }}
     uses: ./.github/workflows/rust.yml
 
   coverage:
     name: Rust coverage
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
