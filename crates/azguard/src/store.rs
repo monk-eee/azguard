@@ -8,6 +8,7 @@ use azuniverse_store::rusqlite::{OptionalExtension as _, params};
 use azuniverse_store::{Location, Migration, Schema, Store, StoreError, StoreOptions};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
 
 /// Default local development tenant GUID (standard Entra GUID shape, local-only).
 pub const DEFAULT_TENANT_ID: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
@@ -250,6 +251,8 @@ pub struct KeyRingEntry {
 pub struct GuardStore {
     pub(crate) store: Store,
     pub(crate) clock: Arc<dyn Clock>,
+    /// When old refresh tokens were last deleted, in seconds.
+    pub(crate) refresh_tokens_cleaned: Arc<AtomicI64>,
 }
 
 impl GuardStore {
@@ -266,7 +269,11 @@ impl GuardStore {
     ) -> Result<Self, StoreError> {
         let store =
             Store::open_with(location, GUARD_SCHEMA, StoreOptions::default(), spawner).await?;
-        let guard = Self { store, clock };
+        let guard = Self {
+            store,
+            clock,
+            refresh_tokens_cleaned: Arc::default(),
+        };
         guard.ensure_defaults().await?;
         Ok(guard)
     }

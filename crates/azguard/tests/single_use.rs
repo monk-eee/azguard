@@ -11,7 +11,7 @@ use azguard::http_grants::{
 use azguard::seed::apply_seed_file;
 use azguard::store::GuardStore;
 use azguard::store_enterprise::RevocationSubject;
-use azguard::store_grants::NewAuthCode;
+use azguard::store_grants::{NewAuthCode, REFRESH_TOKEN_KEEP_SECS, RefreshOutcome};
 use azuniverse_clock::Clock;
 use azuniverse_runtime::exec;
 use azuniverse_store::Location;
@@ -397,4 +397,51 @@ async fn a_revocation_during_a_refresh_stops_it() {
         }
         assert_eq!(error, "interaction_required", "at clock reading {reading}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn used_refresh_tokens_are_kept_until_their_session_is_over() {
+    const TTL: i64 = 3600;
+    let lab = Lab::new().await;
+    let store = &lab.state.store;
+    let sign_in = || async {
+        store
+            .create_refresh_token(TID, APP, ALICE, SCOPE, TTL)
+            .await
+            .unwrap()
+    };
+    let rotate =
+        |token: String| async move { store.rotate_refresh_token(&token, TTL).await.unwrap() };
+
+    let first = sign_in().await;
+    let abandoned = sign_in().await;
+    let mut newest = first.clone();
+    // Long after the first token has expired, its session is still in use.
+    for _ in 0..60 {
+        lab.clock.advance(TTL as u64);
+        let RefreshOutcome::Rotated(next) = rotate(newest).await else {
+            panic!("the session ended early");
+        };
+        newest = next.new_refresh_token;
+    }
+    sign_in().await;
+    assert!(matches!(rotate(abandoned).await, RefreshOutcome::NotFound));
+    assert!(matches!(
+        rotate(first).await,
+        RefreshOutcome::ReusedAndFamilyRevoked
+    ));
+    assert!(matches!(
+        rotate(newest.clone()).await,
+        RefreshOutcome::ReusedAndFamilyRevoked
+    ));
+
+    lab.clock.advance((TTL + REFRESH_TOKEN_KEEP_SECS) as u64);
+    sign_in().await;
+    assert!(matches!(
+        rotate(newest.clone()).await,
+        RefreshOutcome::ReusedAndFamilyRevoked
+    ));
+    lab.clock.advance(TTL as u64);
+    sign_in().await;
+    assert!(matches!(rotate(newest).await, RefreshOutcome::NotFound));
 }

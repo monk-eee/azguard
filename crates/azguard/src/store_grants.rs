@@ -5,12 +5,20 @@ use crate::store_enterprise::revoked_not_before;
 use azguard_oidc::sha256_hex;
 use azuniverse_store::StoreError;
 use azuniverse_store::rusqlite::{OptionalExtension as _, Transaction, params};
+use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 /// Default authorization code lifetime (10 minutes, matching Entra ID).
 pub const AUTH_CODE_TTL_SECS: i64 = 600;
 /// Default device code lifetime (15 minutes, matching Entra ID).
 pub const DEVICE_CODE_TTL_SECS: i64 = 900;
+/// How long a session's refresh tokens are kept after the last of them has expired (1 day).
+///
+/// Until then, one of them may still work. If someone uses a token a second time, it may be
+/// stolen, and all of that session's tokens must stop working. That needs the used ones too.
+/// The extra day allows for corrections of the clock.
+pub const REFRESH_TOKEN_KEEP_SECS: i64 = 86_400;
+const REFRESH_TOKEN_CLEANUP_INTERVAL_SECS: u64 = 3600;
 
 /// Stored authorization code metadata returned on atomic single-use consumption.
 #[derive(Debug, Clone)]
@@ -318,7 +326,8 @@ impl GuardStore {
             .await?
     }
 
-    /// Creates a new refresh token family and persists only the SHA-256 hash.
+    /// Creates a new refresh token family and persists only the SHA-256 hash. At most once an
+    /// hour, it also deletes families that ended more than [`REFRESH_TOKEN_KEEP_SECS`] ago.
     ///
     /// # Errors
     ///
@@ -344,8 +353,21 @@ impl GuardStore {
         let cid = client_id.to_owned();
         let oid = user_oid.to_owned();
         let sc = scope.to_owned();
+        let cleaned = self.refresh_tokens_cleaned.load(Ordering::Relaxed);
+        let clean = now.abs_diff(cleaned) >= REFRESH_TOKEN_CLEANUP_INTERVAL_SECS;
+        if clean {
+            self.refresh_tokens_cleaned.store(now, Ordering::Relaxed);
+        }
         self.store
             .write(move |tx| -> Result<(), StoreError> {
+                if clean {
+                    tx.execute(
+                        "DELETE FROM refresh_tokens WHERE family_id IN (
+                            SELECT family_id FROM refresh_tokens
+                            GROUP BY family_id HAVING MAX(expires_at_secs) < ?1)",
+                        params![now - REFRESH_TOKEN_KEEP_SECS],
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO refresh_tokens (
                         token_hash, family_id, tenant_id, client_id, user_oid, scope,

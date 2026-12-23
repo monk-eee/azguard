@@ -15,6 +15,10 @@ All notable changes to Azguard are documented in this file.
 - **Signing in with a deleted user or app gets a clear answer.** A code or refresh token
   for one was answered with an internal error (500). Now it's `invalid_grant`, which tells
   the app to sign in again, and the code or token is used up.
+- **Old refresh tokens no longer pile up in the database.** Azguard never deleted them.
+  Now it deletes a session's tokens one day after the last of them has expired: 15 days
+  after the last use, with the default lifetime of 14 days. Until then it keeps used
+  tokens too, so that it can still end the session if someone uses a stolen one.
 
 ## [0.3.1] - 2026-12-24
 
