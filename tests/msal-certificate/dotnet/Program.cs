@@ -45,7 +45,10 @@ async Task Check(
     string[] scopes = [$"{api}/access"];
     var url = await app.GetAuthorizationRequestUrl(scopes)
         .WithLoginHint("alice@contoso.local")
-        .WithExtraQueryParameters("prompt=none")
+        .WithExtraQueryParameters(new Dictionary<string, (string value, bool includeInCacheKey)>
+        {
+            ["prompt"] = ("none", false),
+        })
         .WithPkce(out var verifier)
         .ExecuteAsync();
     using var reply = await browser.GetAsync(url);
@@ -75,7 +78,8 @@ async Task Check(
 
 await Check("certificate", Env("WEB"), "api://web", builder => builder.WithCertificate(certificate));
 await Check("workload identity", Env("WORKLOAD"), "api://workload",
-    builder => builder.WithClientAssertion(_ => Task.FromResult(Env("WORKLOAD_ASSERTION"))));
+    builder => builder.WithClientAssertion(
+        (AssertionRequestOptions _) => Task.FromResult(Env("WORKLOAD_ASSERTION"))));
 
 var azure = new ClientCertificateCredential(Env("TENANT"), Env("WEB"), certificate, new ClientCertificateCredentialOptions
 {

@@ -119,10 +119,10 @@ pub fn verify_certificate_assertion(
     let named = |certificate: &&ClientCertificate| {
         head["x5t"]
             .as_str()
-            .is_none_or(|value| value == certificate.x5t())
+            .is_none_or(|value| same_thumbprint(value, &certificate.x5t()))
             && head["x5t#S256"]
                 .as_str()
-                .is_none_or(|value| value == certificate.x5t_s256())
+                .is_none_or(|value| same_thumbprint(value, &certificate.x5t_s256()))
     };
     let signature = decode(signature)?;
     let input = format!("{header}.{payload}");
@@ -144,6 +144,19 @@ fn decode(segment: &str) -> Result<Vec<u8>, OidcError> {
     URL_SAFE_NO_PAD
         .decode(segment)
         .map_err(|_| OidcError::InvalidBase64)
+}
+
+/// Compares a thumbprint from a JWT header with one of ours, which is unpadded base64url. MSAL
+/// for Python keeps the padding, and MSAL for Java uses the standard base64 alphabet.
+fn same_thumbprint(sent: &str, ours: &str) -> bool {
+    sent.trim_end_matches('=')
+        .bytes()
+        .map(|byte| match byte {
+            b'+' => b'-',
+            b'/' => b'_',
+            other => other,
+        })
+        .eq(ours.bytes())
 }
 
 fn thumbprint(algorithm: &'static digest::Algorithm, der: &[u8]) -> String {
@@ -176,6 +189,7 @@ fn rsa_public_key(der: &[u8]) -> Option<(&[u8], &[u8])> {
 mod tests {
     use super::*;
     use crate::keys::{RsaSigningKey, wrap_der};
+    use base64::engine::general_purpose::URL_SAFE;
     use serde_json::json;
 
     fn certificate(key: &RsaSigningKey) -> ClientCertificate {
@@ -234,6 +248,38 @@ mod tests {
             &json!({}),
         );
         assert!(verify_certificate_assertion(&assertion, &[large]).is_ok());
+    }
+
+    #[test]
+    fn finds_the_certificate_however_a_library_writes_its_thumbprint() {
+        let key = RsaSigningKey::generate().expect("key");
+        let registered = [certificate(&key)];
+        for (name, digest) in [
+            (
+                "x5t",
+                digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, &registered[0].der),
+            ),
+            (
+                "x5t#S256",
+                digest::digest(&digest::SHA256, &registered[0].der),
+            ),
+        ] {
+            for sent in [
+                URL_SAFE_NO_PAD.encode(digest),
+                URL_SAFE.encode(digest),
+                STANDARD.encode(digest),
+            ] {
+                let header = json!({ "alg": "RS256", (name): sent });
+                let assertion = sign(&key, &header, &json!({}));
+                assert!(
+                    verify_certificate_assertion(&assertion, &registered).is_ok(),
+                    "{header}"
+                );
+            }
+        }
+        let header = json!({ "alg": "RS256", "x5t": "=" });
+        let assertion = sign(&key, &header, &json!({}));
+        assert!(verify_certificate_assertion(&assertion, &registered).is_err());
     }
 
     #[test]
