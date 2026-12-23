@@ -81,6 +81,7 @@ Consequences:
   service there and present that service's token. The listener refuses public names
   such as `vault.azure.net` unless they are configured, but accepts private names such
   as `vault.internal`, and loopback with another port, such as `localhost:10020`.
+  [Issue #32](https://github.com/monk-eee/azguard/issues/32) tracks narrowing this.
 
 ## Verification criteria
 

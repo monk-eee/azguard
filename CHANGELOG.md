@@ -13,8 +13,8 @@ Apps can also sign in with a certificate, on every grant.
 
 - **You can't go back to an older version with the same data directory.** 0.3.0
   upgrades the directory you pass to `--location` the first time it opens it. Older
-  versions then refuse to start with it. Copy the directory before you upgrade if
-  you may need to go back. `--in-memory` isn't affected.
+  versions then refuse to start with it. If you may need to go back, stop Azguard and
+  copy the directory before you upgrade. `--in-memory` isn't affected.
 - **`User.Read` alone no longer works on the `--graph-shim` routes,** such as
   `/v1.0/me`. They now accept only tokens for Microsoft Graph or for Azguard itself,
   and answer 401 to any other. Before, a token for Key Vault or any other service
