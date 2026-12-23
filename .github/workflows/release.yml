@@ -78,6 +78,7 @@ jobs:
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
