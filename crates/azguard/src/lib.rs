@@ -39,6 +39,7 @@ use ohno::{AppError, IntoAppError as _};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::SystemTime;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tracing::info;
@@ -148,7 +149,8 @@ pub async fn start_server(
                     password: password.clone(),
                 },
             };
-            let now = clock.now();
+            // Clients check the certificate with the real time, whatever the test clock says.
+            let now = SystemTime::now();
             let bind_ip = options.runtime.bind;
             let data_dir = options.runtime.location.clone();
             let extra_hosts = options.tls_hosts.clone();

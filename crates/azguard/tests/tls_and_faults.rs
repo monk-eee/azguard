@@ -5,7 +5,7 @@
 use azguard::{ServerOptions, start_server};
 use azguard_oidc::discovery::OpenIdConfiguration;
 use azguard_oidc::keys::JwksDocument;
-use azuniverse_clock::{Clock, SystemClock};
+use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults};
 use clap::Parser;
@@ -37,6 +37,22 @@ impl Clock for BreaksOnce {
         }
         SystemClock.now()
     }
+}
+
+/// A client that trusts only this CA, and has the real time.
+fn trusting(ca_pem: &str) -> TlsConnector {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+        roots.add(cert.expect("parse CA cert")).expect("add CA");
+    }
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
 }
 
 fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
@@ -117,19 +133,7 @@ fn tls_generate_serves_https_discovery_and_jwks() {
             .as_deref()
             .expect("exported local CA PEM");
 
-        // Build a rustls client trusting ONLY Azguard's generated local CA.
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
-            roots.add(cert.expect("parse CA cert")).expect("add CA");
-        }
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let client_cfg = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .expect("TLS versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let connector = TlsConnector::from(Arc::new(client_cfg));
+        let connector = trusting(ca_pem);
 
         let tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
         let tcp = TcpStream::connect(srv.http_addr).await.expect("tcp");
@@ -195,6 +199,53 @@ fn tls_generate_serves_https_discovery_and_jwks() {
         assert!(rest.contains("HTTP/1.1 400"), "{rest}");
 
         srv.stop().await;
+    });
+}
+
+/// Clients compare the certificate with their own clock, not with the test clock.
+#[test]
+fn a_test_clock_does_not_date_the_certificate() {
+    boot_test(async {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let location = std::fs::canonicalize(dir.path()).expect("canonical");
+        let in_2040 = SystemTime::UNIX_EPOCH + Duration::from_secs(2_208_988_800);
+        let moved: Arc<dyn Clock> = Arc::new(TestClock::frozen(in_2040));
+        for clock in [moved, Arc::new(SystemClock)] {
+            let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
+            let mut runtime = cli
+                .runtime
+                .resolve(&RuntimeDefaults {
+                    admin_port: 0,
+                    location: std::path::PathBuf::from("./data"),
+                })
+                .expect("runtime");
+            runtime.location = Some(location.clone());
+            let opts = ServerOptions {
+                runtime,
+                port: 0,
+                public_url: None,
+                tls: Some(azuniverse_tls::Settings::Generate),
+                tls_hosts: Vec::new(),
+                managed_identity: false,
+                managed_identity_secret: None,
+                managed_identity_roles: Vec::new(),
+                graph_shim: false,
+                allow_hosts: Vec::new(),
+                admin_access: Default::default(),
+                allow_remote_admin_mint: false,
+                host_admin_url: None,
+                shutdown_on_stdin_eof: false,
+            };
+            let srv = start_server(&opts, clock, None).await.expect("start");
+            let connector = trusting(srv.ca_certificate_pem.as_deref().expect("CA"));
+            let tcp = TcpStream::connect(srv.http_addr).await.expect("tcp");
+            let name = ServerName::try_from("127.0.0.1").expect("ip");
+            connector
+                .connect(name, tcp)
+                .await
+                .expect("a certificate that is valid now");
+            srv.stop().await;
+        }
     });
 }
 

@@ -18,6 +18,10 @@ All notable changes to Azguard are documented in this file.
 - **Revoking a person or app also stops refresh tokens from the same second (#36).**
   Azguard compares whole seconds, so a refresh token issued just before the revocation
   kept working. An access token from that second still works until it expires.
+- **HTTPS works with a moved test clock.** The certificate got the date of `--test-clock`.
+  With a date far in the future, clients refused it, and Azguard didn't start again with
+  the real time. If that happened to you, delete `local-ca.pem` in the `--location`
+  folder, start Azguard and trust the new certificate.
 - **Old refresh tokens no longer pile up in the database.** Azguard never deleted them.
   Now it deletes a session's tokens one day after the last of them has expired: 15 days
   after the last use, with the default lifetime of 14 days. Until then it keeps used
