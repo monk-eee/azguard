@@ -14,3 +14,50 @@ updates:
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      docker:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /tests/sdk-matrix/go
+    schedule:
+      interval: monthly
+    groups:
+      go-test-deps:
+        patterns: ["*"]
+  - package-ecosystem: maven
+    directory: /tests/sdk-matrix/java
+    schedule:
+      interval: monthly
+    groups:
+      java-test-deps:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /tests/sdk-matrix/js
+    schedule:
+      interval: monthly
+    groups:
+      js-test-deps:
+        patterns: ["*"]
+  - package-ecosystem: nuget
+    directories:
+      - /tests/azure-sql/client
+      - /tests/msal-certificate/dotnet
+      - /tests/sdk-matrix/dotnet
+    schedule:
+      interval: monthly
+    groups:
+      dotnet-test-deps:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directories:
+      - /tests/msal-certificate
+      - /tests/sdk-matrix/python
+    schedule:
+      interval: monthly
+    groups:
+      python-test-deps:
+        patterns: ["*"]
