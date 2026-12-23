@@ -161,15 +161,17 @@ pub async fn start_server(
     };
 
     let is_tls = tls_bundle.is_some();
-    let (http_tls, ca_certificate_pem, ca_pem_path, tls_temp_dir) = match tls_bundle {
-        Some(bundle) => (
-            Some(bundle.http_acceptor),
-            bundle.ca_certificate_pem,
-            bundle.ca_pem_path,
-            bundle._temp_dir,
-        ),
-        None => (None, None, None, None),
-    };
+    let (http_tls, ca_certificate_pem, ca_pem_path, certificate_names, tls_temp_dir) =
+        match tls_bundle {
+            Some(bundle) => (
+                Some(bundle.http_acceptor),
+                bundle.ca_certificate_pem,
+                bundle.ca_pem_path,
+                bundle.certificate_names,
+                bundle._temp_dir,
+            ),
+            None => (None, None, None, Vec::new(), None),
+        };
 
     let http_bind = SocketAddr::new(options.runtime.bind, options.port);
     let http_listener = TcpListener::bind(http_bind)
@@ -208,7 +210,7 @@ pub async fn start_server(
         graph_shim: options.graph_shim,
         faults: faults.clone(),
     });
-    let http_router = http_guard::protect(http_router, options);
+    let http_router = http_guard::protect(http_router, options, &certificate_names);
 
     let shutdown = Shutdown::new();
 

@@ -13,9 +13,11 @@ All notable changes to Azguard are documented in this file.
   suffixes, so `http://azguard:10051/admin/tokens/mint` works from another
   container without a new flag. For any other name, use
   `--allow-admin-host NAME` or a comma-separated `AZGUARD_ALLOW_ADMIN_HOST`.
-  Refusals are JSON with status 403. `/healthz` and `/readyz` answer any name.
+  Refusals are JSON with status 403. `/healthz` and `/readyz` answer any name
+  when the request has no `Origin` header.
 - **The `/device` page only takes answers from itself.** Azguard refuses a
-  device code approval or denial that another website posts.
+  device code approval or denial that another website posts. Behind a proxy that
+  changes `Host`, set `--public-url` to the address people open.
 - **Admin changes need the same opt-in as minting.** Key rotation, token
   revocation and device code approval or denial now return 403 on a
   non-loopback bind unless you pass `--allow-remote-admin-mint`. Before, only
@@ -30,9 +32,15 @@ All notable changes to Azguard are documented in this file.
 - **The sign-in and token listener refuses names it doesn't know.** It answers
   `localhost`, IP addresses, single-label names such as `azguard`, names ending
   in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, and the names in
-  `--public-url` and `--tls-host`. Anything else gets 403. If you reach Azguard
+  `--public-url`, `--tls-host` and a certificate you supply with `--tls-cert` or
+  `--tls-pfx`. Anything else gets 403. If you reach Azguard
   by another name, start it with `--allow-host NAME` or set
   `AZGUARD_ALLOW_HOST` to a comma-separated list.
+- **Container names with a dot may need a flag.** `azguard` and
+  `azguard.my-namespace.svc.cluster.local` work. Shorter forms such as
+  `azguard.my-namespace`, `azguard.my-namespace.svc` and Docker's
+  `container.network` look like public names, so add them with `--allow-host` for
+  sign-in and `--allow-admin-host` for the admin port.
 
 ## [0.2.0] - 2026-12-20
 
