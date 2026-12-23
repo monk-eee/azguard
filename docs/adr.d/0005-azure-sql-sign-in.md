@@ -36,10 +36,18 @@ accepts Azguard identities, but only with a proxy supplying what Azguard lacked:
    and sign in with an assertion signed by one, using RS256 or PS256. The issuer and
    subject must both be the client ID, the audience must be this token endpoint, and
    the lifetime is checked with Entra's five-minute allowance. Certificates apply to
-   client credentials only.
+   client credentials only. Every other grant refuses a `client_assertion`.
 6. Serve users, groups, applications and service principals under `/v1.0/{tenant}/`.
    The tenant must match the token. Support exact `eq` filters, and `$select` in the
-   order asked for. Graph routes alone accept a token with no scheme.
+   order asked for. A filter on an unknown field returns 400, and an unknown field in
+   `$select` comes back as null. Graph routes alone accept a token with no scheme.
+7. Accept only tokens for Microsoft Graph or for Azguard itself on Graph routes. The
+   engine asks for a token for `https://<azguard host>`, so Azguard's own address
+   counts: the configured public URL, or the name in the request's `Host` header. An
+   app registered with one of those addresses gets its client ID as the audience, and
+   that counts too.
+8. Issue v1.0 tokens for Azure SQL from `/admin/tokens/mint` unless the request sets
+   `version`.
 
 The admin API shows certificate thumbprints. SQLite migration 5 adds the certificates.
 
@@ -66,20 +74,49 @@ Consequences:
 - `$filter` on groups, applications and service principals used to be ignored. It is
   now applied, and an unsupported one returns 400.
 - Azguard names groups `group-<id>`, so `CREATE USER` must use that name.
+- Apps that call Graph routes with a token for another service now get 401.
+- The `Host` header decides part of the audience check. A caller can name another
+  service there and present that service's token. The host name check in #23 closes
+  this for public names such as `vault.azure.net`, but not for private names such as
+  `vault.internal`.
 
 ## Verification criteria
 
 - [tests/azure_sql.rs](../../crates/azguard/tests/azure_sql.rs) copies the engine's own
   requests. It covers rotation, every grant, unchanged audiences elsewhere, eight
-  refused assertions, a forged signature, tenant mismatch and an upgrade from
-  migration 4.
-- The real engine must pass with no proxy: managed identity, default credential and
-  client secret sign-in, `CREATE USER` from the directory and by SID, and permissions.
-  It must refuse a wrong audience, a wrong issuer, a tampered token, an expired token
-  and an unknown user. Results are recorded in the pull request.
+  refused assertions, a forged signature, tenant mismatch, Graph audiences, filters
+  and an upgrade from migration 4.
+- [tests/azure-sql](../../tests/azure-sql/README.md) must pass against the real engine
+  with no proxy: managed identity, default credential and client secret sign-in,
+  `CREATE USER` from the directory and by SID, and permissions. The engine must refuse
+  a wrong audience, a wrong issuer, a changed token, an expired token and an unknown
+  user. Graph must refuse Key Vault and Azure SQL tokens.
 
-Not verified: people signing in interactively, ARM64, and a comparison with a live
-Azure SQL Database.
+### Results
+
+All 30 checks passed on 23 December 2026.
+
+| Component | Version tested |
+| --- | --- |
+| Azguard | Built from commit `c568713`, which reports 0.2.0 |
+| Azure SQL Database container | 18.0.256.6210, `sha256:a3591ad6a6b0e47e768de141cd211c0bef2bf0b739cec0ff21b777894d6b411a` |
+| `SELECT @@VERSION` | Microsoft SQL Azure (RTM) - 12.0.2000.8, built 8 December 2026 |
+| Client | Microsoft.Data.SqlClient 6.1.8 on .NET SDK 10.0.405 |
+| Podman | 6.2.1, Linux x64 |
+
+The run doesn't include the host name check in #23. It must be repeated once that is
+on `main`.
+
+Not tested:
+
+- People signing in interactively. The checks for people use tokens from
+  `/admin/tokens/mint`.
+- ARM64.
+- Docker.
+- A live Azure SQL Database.
+- A real Azure SDK certificate credential, such as `ClientCertificateCredential`. Only
+  the engine signed in with a certificate.
+- Other drivers, such as JDBC, ODBC and Go.
 
 ## Rollout and rollback
 

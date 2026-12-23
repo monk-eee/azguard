@@ -15,8 +15,7 @@ podman build --format docker --target source -t localhost/azguard-sql:lab .
 python tests/azure-sql/run_lab.py --image localhost/azguard-sql:lab
 ```
 
-A run takes about ten minutes. Nearly seven of them are spent waiting for a token
-to expire. The script exits with 1 if a check fails.
+A run takes about eight minutes, and most of that is waiting for a token to expire. The script exits with 1 if a check fails.
 
 - **Licence.** The script accepts the SQL container's licence for you. Read it on
   the [image page](https://mcr.microsoft.com/artifact/mar/mssql/azure-sql-db-server/about)
