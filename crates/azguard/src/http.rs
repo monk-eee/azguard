@@ -1,10 +1,10 @@
 //! Entra ID OIDC discovery, RS256 JWKS, OAuth 2.0 token, and App Service Managed Identity HTTP router.
 
+use crate::client_auth::verify_client_assertion;
 use crate::faults::maybe_inject_http_fault;
 use crate::graph_shim::{
-    graph_check_member_groups, graph_get_group, graph_get_user, graph_group_members,
-    graph_list_applications, graph_list_groups, graph_list_service_principals, graph_list_users,
-    graph_me, graph_organization, graph_user_member_of,
+    Collection, graph_check_member_groups, graph_collection, graph_get_group, graph_get_user,
+    graph_group_members, graph_me, graph_organization, graph_user_member_of,
 };
 use crate::http_grants::{
     device_code_post, handle_authorization_code_grant, handle_device_code_grant,
@@ -22,12 +22,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use axum::routing::{get, post};
 use azguard_oidc::claims::{EntraClaims, IdentityType, TokenVersion, mint_rs256_jwt};
-use azguard_oidc::discovery::{InstanceDiscoveryResponse, OpenIdConfiguration};
+use azguard_oidc::discovery::{
+    InstanceDiscoveryResponse, OpenIdConfiguration, federation_metadata,
+};
 use azguard_oidc::keys::JwksDocument;
 use azguard_oidc::oauth::{
-    DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE, MANAGED_IDENTITY_PATH,
-    OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse, WORKLOAD_IDENTITY_AUDIENCE, constant_time_eq,
-    extract_resource_from_scope,
+    AZURE_SQL_AUDIENCE, DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE,
+    MANAGED_IDENTITY_PATH, OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse, V1TokenResponse,
+    constant_time_eq, extract_resource_from_scope, is_azure_sql,
 };
 use azuniverse_clock::Clock;
 use azuniverse_faults::Faults;
@@ -68,6 +70,14 @@ pub fn build_http_router(state: HttpState) -> Router {
         .route("/{tenant}/discovery/v2.0/keys", get(jwks_v2))
         .route("/{tenant}/discovery/keys", get(jwks_v1))
         .route(
+            "/{tenant}/FederationMetadata/2007-06/FederationMetadata.xml",
+            get(serve_federation_metadata),
+        )
+        .route(
+            "/{tenant}/federationmetadata/2007-06/federationmetadata.xml",
+            get(serve_federation_metadata),
+        )
+        .route(
             "/{tenant}/oauth2/v2.0/authorize",
             get(authorize_get).post(authorize_post),
         )
@@ -91,7 +101,6 @@ pub fn build_http_router(state: HttpState) -> Router {
     if graph_enabled {
         router = router
             .route("/v1.0/me", get(graph_me))
-            .route("/v1.0/users", get(graph_list_users))
             .route("/v1.0/users/{id}", get(graph_get_user))
             .route("/v1.0/users/{id}/memberOf", get(graph_user_member_of))
             .route(
@@ -102,15 +111,19 @@ pub fn build_http_router(state: HttpState) -> Router {
                 "/v1.0/users/{id}/checkMemberGroups",
                 post(graph_check_member_groups),
             )
-            .route("/v1.0/groups", get(graph_list_groups))
             .route("/v1.0/groups/{id}", get(graph_get_group))
             .route("/v1.0/groups/{id}/members", get(graph_group_members))
-            .route("/v1.0/applications", get(graph_list_applications))
-            .route(
-                "/v1.0/servicePrincipals",
-                get(graph_list_service_principals),
-            )
             .route("/v1.0/organization", get(graph_organization));
+        for kind in Collection::ALL {
+            let name = kind.name();
+            for path in [
+                format!("/v1.0/{name}"),
+                format!("/v1.0/{{tenant}}/{name}"),
+                format!("/v1.0/{{tenant}}/{name}/"),
+            ] {
+                router = router.route(&path, graph_collection(kind));
+            }
+        }
     }
     router.with_state(state)
 }
@@ -129,6 +142,29 @@ pub(crate) fn resolve_base_url(state: &HttpState, headers: &HeaderMap) -> String
         return format!("{scheme}://{host}");
     }
     state.default_base_url.clone()
+}
+
+/// The `iss` claim for a tenant, and the only place its two shapes are written.
+pub(crate) fn token_issuer(base_url: &str, tenant_id: &str, version: TokenVersion) -> String {
+    let base = base_url.trim_end_matches('/');
+    match version {
+        TokenVersion::V2 => format!("{base}/{tenant_id}/v2.0"),
+        TokenVersion::V1 => format!("{base}/{tenant_id}/"),
+    }
+}
+
+/// Applies the fixed audience and version Entra uses for Azure SQL Database, whether or not the
+/// app is registered. Other resources keep the audience and version they were given.
+pub(crate) fn resource_token_shape(
+    target: &str,
+    aud: String,
+    version: TokenVersion,
+) -> (String, TokenVersion) {
+    if is_azure_sql(target) {
+        (AZURE_SQL_AUDIENCE.to_owned(), TokenVersion::V1)
+    } else {
+        (aud, version)
+    }
 }
 
 pub(crate) fn now_iso(clock: &dyn Clock) -> String {
@@ -249,15 +285,64 @@ async fn serve_jwks(
         return internal_error();
     };
     let base = resolve_base_url(&state, &headers);
-    let issuer = match version {
-        TokenVersion::V2 => format!("{base}/{}/v2.0", resolved_tenant.tenant_id),
-        TokenVersion::V1 => format!("{base}/{}/", resolved_tenant.tenant_id),
-    };
+    let issuer = token_issuer(&base, &resolved_tenant.tenant_id, version);
     let keys = entries
         .into_iter()
         .map(|entry| entry.key.to_jwk(Some(issuer.clone())))
         .collect();
     json_response(StatusCode::OK, &JwksDocument { keys })
+}
+
+/// Serves the signing certificates in the WS-Federation format the Azure SQL engine reads.
+async fn serve_federation_metadata(
+    State(state): State<HttpState>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let path = format!("/{tenant}/FederationMetadata/2007-06/FederationMetadata.xml");
+    if let Some(fault) = maybe_inject_http_fault(state.faults.as_ref(), "GET", &path).await {
+        return fault;
+    }
+    let resolved = match state.store.resolve_tenant(&tenant).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &OAuthErrorBody::tenant_not_found(&tenant, now_iso(state.clock.as_ref())),
+            );
+        }
+        Err(_) => return internal_error(),
+    };
+    let Ok(entries) = state.store.load_keys().await else {
+        return internal_error();
+    };
+    // Entra leaves this placeholder in the tenant-independent document.
+    let issuer_tenant = if ["common", "organizations"]
+        .iter()
+        .any(|name| tenant.eq_ignore_ascii_case(name))
+    {
+        "{tenantid}"
+    } else {
+        &resolved.tenant_id
+    };
+    let issuer = token_issuer(
+        &resolve_base_url(&state, &headers),
+        issuer_tenant,
+        TokenVersion::V1,
+    );
+    let certificates: Vec<String> = entries
+        .iter()
+        .flat_map(|entry| entry.key.to_jwk(None).x5c)
+        .collect();
+    let mut response = Response::new(Body::from(federation_metadata(&issuer, &certificates)));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/samlmetadata+xml; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn token_v2(
@@ -427,20 +512,16 @@ async fn handle_token(
             );
         }
         let base = resolve_base_url(&state, &headers);
-        let token_endpoint = match endpoint_version {
-            TokenVersion::V2 => format!(
-                "{}/{}/oauth2/v2.0/token",
-                base.trim_end_matches('/'),
-                tenant.tenant_id
-            ),
-            TokenVersion::V1 => format!(
-                "{}/{}/oauth2/token",
-                base.trim_end_matches('/'),
-                tenant.tenant_id
-            ),
+        let base = base.trim_end_matches('/');
+        let suffix = match endpoint_version {
+            TokenVersion::V2 => "oauth2/v2.0/token",
+            TokenVersion::V1 => "oauth2/token",
         };
-        if let Err(err_body) =
-            verify_client_assertion(&state, &caller, assertion, &token_endpoint).await
+        let endpoints = [
+            format!("{base}/{}/{suffix}", tenant.tenant_id),
+            format!("{base}{path}"),
+        ];
+        if let Err(err_body) = verify_client_assertion(&state, &caller, assertion, &endpoints).await
         {
             return json_response(StatusCode::UNAUTHORIZED, err_body.as_ref());
         }
@@ -519,6 +600,7 @@ async fn handle_token(
         }
         None => (target.clone(), endpoint_version, Vec::new()),
     };
+    let (aud, token_version) = resource_token_shape(&target, aud, token_version);
 
     let base = resolve_base_url(&state, &headers);
     let claims = build_app_claims(
@@ -543,6 +625,21 @@ async fn handle_token(
         aud = %minted.audit().aud,
         "issued client_credentials RS256 token"
     );
+    if endpoint_version == TokenVersion::V1 {
+        let ttl = tenant.access_token_ttl_secs.to_string();
+        return json_response(
+            StatusCode::OK,
+            &V1TokenResponse {
+                token_type: "Bearer".to_owned(),
+                expires_in: ttl.clone(),
+                ext_expires_in: ttl,
+                expires_on: claims.exp.to_string(),
+                not_before: claims.nbf.to_string(),
+                resource: form.get("resource").cloned().unwrap_or(target),
+                access_token: minted.into_string(),
+            },
+        );
+    }
     json_response(
         StatusCode::OK,
         &TokenResponse {
@@ -557,94 +654,6 @@ async fn handle_token(
     )
 }
 
-async fn verify_client_assertion(
-    state: &HttpState,
-    caller: &ApplicationRecord,
-    assertion: &str,
-    token_endpoint: &str,
-) -> Result<(), Box<OAuthErrorBody>> {
-    let entries = state.store.load_keys().await.map_err(|_| {
-        Box::new(OAuthErrorBody::invalid_client_assertion(
-            "Key store unavailable.",
-            now_iso(state.clock.as_ref()),
-        ))
-    })?;
-    let jwks: Vec<_> = entries.iter().map(|e| e.key.to_jwk(None)).collect();
-    let jwk_refs: Vec<_> = jwks.iter().collect();
-    let (_hdr, claims) =
-        azguard_oidc::claims::verify_rs256_raw(assertion, &jwk_refs).map_err(|_| {
-            Box::new(OAuthErrorBody::invalid_client_assertion(
-                "Client assertion signature or format is invalid.",
-                now_iso(state.clock.as_ref()),
-            ))
-        })?;
-    let now = now_secs(state.clock.as_ref());
-    let Some(exp) = claims.get("exp").and_then(serde_json::Value::as_i64) else {
-        return Err(Box::new(OAuthErrorBody::invalid_client_assertion(
-            "Client assertion is missing exp claim.",
-            now_iso(state.clock.as_ref()),
-        )));
-    };
-    let nbf = claims.get("nbf").and_then(serde_json::Value::as_i64);
-    if now > exp || nbf.is_some_and(|n| now < n) {
-        return Err(Box::new(OAuthErrorBody::invalid_client_assertion(
-            "Client assertion has expired or is not yet valid.",
-            now_iso(state.clock.as_ref()),
-        )));
-    }
-
-    let sub = claims
-        .get("sub")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    let iss = claims
-        .get("iss")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-
-    // 1. Standard private_key_jwt (iss == client_id || sub == client_id).
-    if sub.eq_ignore_ascii_case(&caller.client_id) || iss.eq_ignore_ascii_case(&caller.client_id) {
-        return Ok(());
-    }
-
-    // 2. AKS / Azure Workload Identity Federation (`api://AzureADTokenExchange` or token endpoint).
-    if !caller.federated_subjects.is_empty() {
-        let aud_matches = assertion_aud_matches(&claims, token_endpoint);
-        let sub_matches = caller.federated_subjects.iter().any(|s| s == sub);
-        let iss_matches = caller.federated_issuers.is_empty()
-            || caller.federated_issuers.iter().any(|allowed| {
-                allowed
-                    .trim_end_matches('/')
-                    .eq_ignore_ascii_case(iss.trim_end_matches('/'))
-            });
-        if aud_matches && sub_matches && iss_matches {
-            return Ok(());
-        }
-    }
-
-    Err(Box::new(OAuthErrorBody::invalid_client_assertion(
-        "Client assertion subject, issuer, or audience does not match client_id or configured federated identity credentials.",
-        now_iso(state.clock.as_ref()),
-    )))
-}
-
-fn assertion_aud_matches(claims: &serde_json::Value, token_endpoint: &str) -> bool {
-    let matches_one = |candidate: &str| {
-        candidate.eq_ignore_ascii_case(WORKLOAD_IDENTITY_AUDIENCE)
-            || candidate
-                .trim_end_matches('/')
-                .eq_ignore_ascii_case(token_endpoint.trim_end_matches('/'))
-    };
-    match claims.get("aud") {
-        Some(serde_json::Value::String(s)) => matches_one(s),
-        Some(serde_json::Value::Array(arr)) => arr
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .any(matches_one),
-        _ => false,
-    }
-}
-
 fn build_app_claims(
     base_url: &str,
     tenant: &TenantRecord,
@@ -654,14 +663,9 @@ fn build_app_claims(
     roles: Vec<String>,
     now: i64,
 ) -> EntraClaims {
-    let base = base_url.trim_end_matches('/');
-    let iss = match version {
-        TokenVersion::V2 => format!("{base}/{}/v2.0", tenant.tenant_id),
-        TokenVersion::V1 => format!("{base}/{}/", tenant.tenant_id),
-    };
     EntraClaims {
         aud,
-        iss,
+        iss: token_issuer(base_url, &tenant.tenant_id, version),
         iat: now,
         nbf: now,
         exp: now + tenant.access_token_ttl_secs,

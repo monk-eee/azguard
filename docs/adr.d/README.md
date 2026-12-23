@@ -22,3 +22,4 @@ Keep each status identical here and in the record. The
 | [ADR-0002: Interactive persona login (Auth Code + PKCE), ID tokens, rotating refresh tokens, and Device Code flow](0002-interactive-pkce-refresh-and-device-code.md) | Accepted |
 | [ADR-0003: On-Behalf-Of (`jwt-bearer`), group overage, opt-in Graph shim, and CAE revocation](0003-obo-group-overage-graph-shim-and-cae.md) | Accepted |
 | [ADR-0004: Full Entra protocol (UserInfo, IMDS, Workload Identity), expanded Graph shim, Admin Directory, and CLI](0004-full-entra-protocol-directory-admin-and-graph.md) | Accepted |
+| [ADR-0005: Azure SQL Database sign-in](0005-azure-sql-sign-in.md) | Proposed |

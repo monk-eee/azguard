@@ -1,24 +1,45 @@
 //! Opt-in Microsoft Graph shim (`--graph-shim`) for resolving group overage, user profiles,
 //! groups, applications, service principals, and tenant organization metadata offline.
 //!
-//! Every route enforces Bearer RS256 verification against live JWKS, `TestClock` `exp`/`nbf`
-//! checks, and live CAE revocation challenges via [`authenticate_bearer`].
+//! Every route enforces RS256 verification against live JWKS, `TestClock` `exp`/`nbf`
+//! checks, and live CAE revocation challenges via [`authenticate_token`].
 
 use crate::http::{HttpState, internal_error, json_response, resolve_base_url};
-use crate::http_identity::authenticate_bearer;
+use crate::http_identity::{authenticate_bearer, authenticate_token};
 use crate::store::{ApplicationRecord, UserRecord};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Response, StatusCode};
-use serde::Deserialize;
+use axum::http::{HeaderMap, Response, StatusCode, header};
+use axum::routing::{MethodRouter, get};
+use azguard_oidc::claims::EntraClaims;
+use serde::ser::SerializeMap as _;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const MAX_GRAPH_BODY_BYTES: usize = 32 * 1024;
 
+/// Accepts `Bearer <token>`, and a bare token with no scheme, which is what the Azure SQL
+/// engine sends to Graph.
+async fn authenticate(
+    state: &HttpState,
+    headers: &HeaderMap,
+) -> Result<EntraClaims, Response<Body>> {
+    match headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+    {
+        Some(token) if !token.is_empty() && !token.contains(' ') => {
+            authenticate_token(state, headers, token).await
+        }
+        _ => authenticate_bearer(state, headers).await,
+    }
+}
+
 /// `GET /v1.0/me` — returns the authenticated seeded persona in Microsoft Graph user shape.
 pub async fn graph_me(State(state): State<HttpState>, headers: HeaderMap) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(&state, &headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -38,59 +59,222 @@ pub async fn graph_me(State(state): State<HttpState>, headers: HeaderMap) -> Res
     )
 }
 
+/// Directory collections served at `/v1.0/{name}` and `/v1.0/{tenant}/{name}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Collection {
+    Users,
+    Groups,
+    Applications,
+    ServicePrincipals,
+}
+
+impl Collection {
+    pub const ALL: [Self; 4] = [
+        Self::Users,
+        Self::Groups,
+        Self::Applications,
+        Self::ServicePrincipals,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Users => "users",
+            Self::Groups => "groups",
+            Self::Applications => "applications",
+            Self::ServicePrincipals => "servicePrincipals",
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
-pub struct GraphUsersQuery {
+pub struct GraphListQuery {
     #[serde(rename = "$top")]
     pub top: Option<usize>,
     #[serde(rename = "$search")]
     pub search: Option<String>,
     #[serde(rename = "$filter")]
     pub filter: Option<String>,
+    #[serde(rename = "$select")]
+    pub select: Option<String>,
 }
 
-/// `GET /v1.0/users` — lists users in the token's tenant with optional `$top`, `$search`, `$filter`.
-pub async fn graph_list_users(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    Query(query): Query<GraphUsersQuery>,
+/// Route handler listing one [`Collection`].
+pub fn graph_collection(kind: Collection) -> MethodRouter<HttpState> {
+    get(
+        move |State(state): State<HttpState>,
+              tenant: Option<Path<String>>,
+              headers: HeaderMap,
+              Query(query): Query<GraphListQuery>| async move {
+            graph_list(kind, &state, tenant.map(|Path(t)| t), &headers, &query).await
+        },
+    )
+}
+
+/// Lists a collection in the token's tenant. Application views NEVER expose `client_secret`.
+async fn graph_list(
+    kind: Collection,
+    state: &HttpState,
+    tenant: Option<String>,
+    headers: &HeaderMap,
+    query: &GraphListQuery,
 ) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(state, headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let Ok(users) = state.store.list_users(&claims.tid).await else {
-        return internal_error();
-    };
-
-    let search_needle = query.search.as_deref().and_then(extract_search_needle);
-    let filter_needle = query.filter.as_deref().and_then(extract_filter_needle);
-
-    let mut filtered: Vec<Value> = users
-        .into_iter()
-        .filter(|u| {
-            let ok_search = search_needle
-                .as_deref()
-                .is_none_or(|n| user_matches_needle(u, n));
-            let ok_filter = filter_needle
-                .as_deref()
-                .is_none_or(|n| user_matches_needle(u, n));
-            ok_search && ok_filter
-        })
-        .map(graph_user_value)
-        .collect();
-
-    if let Some(top) = query.top {
-        filtered.truncate(top);
+    if let Some(selector) = tenant {
+        match state.store.resolve_tenant(&selector).await {
+            Ok(Some(t)) if t.tenant_id.eq_ignore_ascii_case(&claims.tid) => {}
+            Ok(_) => return forbidden_graph("The token was issued for a different tenant."),
+            Err(_) => return internal_error(),
+        }
     }
 
-    let base = resolve_base_url(&state, &headers);
+    let filter = query
+        .filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty());
+    let exact = filter.and_then(parse_eq_filter);
+    let mut rows: Vec<Value> = match kind {
+        Collection::Users => {
+            let Ok(users) = state.store.list_users(&claims.tid).await else {
+                return internal_error();
+            };
+            let search = query.search.as_deref().and_then(extract_search_needle);
+            let loose = match exact {
+                Some(_) => None,
+                None => filter.and_then(extract_filter_needle),
+            };
+            users
+                .into_iter()
+                .filter(|u| {
+                    [&search, &loose]
+                        .into_iter()
+                        .flatten()
+                        .all(|needle| user_matches_needle(u, needle))
+                })
+                .map(graph_user_value)
+                .collect()
+        }
+        _ if filter.is_some() && exact.is_none() => {
+            return bad_request_graph("Only `field eq 'value'` filters are supported here.");
+        }
+        Collection::Groups => {
+            let Ok(users) = state.store.list_users(&claims.tid).await else {
+                return internal_error();
+            };
+            graph_group_values(&users)
+        }
+        Collection::Applications | Collection::ServicePrincipals => {
+            let Ok(apps) = state.store.list_applications(&claims.tid).await else {
+                return internal_error();
+            };
+            apps.iter()
+                .map(|app| graph_app_value(app, kind == Collection::ServicePrincipals))
+                .collect()
+        }
+    };
+    if let Some((field, wanted)) = &exact {
+        rows.retain(|row| {
+            row.get(field)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.eq_ignore_ascii_case(wanted))
+        });
+    }
+    if let Some(top) = query.top {
+        rows.truncate(top);
+    }
+
+    let base = resolve_base_url(state, headers);
+    let context = format!("{base}/v1.0/$metadata#{}", kind.name());
+    let fields: Vec<&str> = query
+        .select
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|field| !field.is_empty())
+        .collect();
+    if fields.is_empty() {
+        return json_response(
+            StatusCode::OK,
+            &json!({ "@odata.context": context, "value": rows }),
+        );
+    }
     json_response(
         StatusCode::OK,
-        &json!({
-            "@odata.context": format!("{base}/v1.0/$metadata#users"),
-            "value": filtered,
-        }),
+        &SelectedPage {
+            context: format!("{context}({})", fields.join(",")),
+            value: rows
+                .iter()
+                .map(|row| SelectedRow {
+                    row,
+                    fields: &fields,
+                })
+                .collect(),
+        },
     )
+}
+
+#[derive(Serialize)]
+struct SelectedPage<'a> {
+    #[serde(rename = "@odata.context")]
+    context: String,
+    value: Vec<SelectedRow<'a>>,
+}
+
+/// One row limited to `$select`, in the order requested. The Azure SQL engine was only seen to
+/// accept replies in that order, and `serde_json` maps sort their keys.
+struct SelectedRow<'a> {
+    row: &'a Value,
+    fields: &'a [&'a str],
+}
+
+impl Serialize for SelectedRow<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.fields.len()))?;
+        for field in self.fields {
+            map.serialize_entry(field, self.row.get(field).unwrap_or(&Value::Null))?;
+        }
+        map.end()
+    }
+}
+
+/// Parses `field eq 'value'`, with or without parentheses. A quote inside the value is doubled.
+fn parse_eq_filter(raw: &str) -> Option<(String, String)> {
+    let mut text = raw.trim();
+    while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        text = inner.trim();
+    }
+    let (field, rest) = text.split_once(' ')?;
+    let quoted = rest.trim_start().strip_prefix("eq ")?.trim();
+    let value = quoted.strip_prefix('\'')?.strip_suffix('\'')?;
+    let unescaped = value.replace("''", "\u{0}");
+    let named = !field.is_empty() && field.bytes().all(|b| b.is_ascii_alphanumeric());
+    (named && !unescaped.contains('\''))
+        .then(|| (field.to_owned(), unescaped.replace('\u{0}', "'")))
+}
+
+/// Unique groups across the tenant's users, with member counts.
+fn graph_group_values(users: &[UserRecord]) -> Vec<Value> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for gid in users.iter().flat_map(|user| &user.groups) {
+        *counts.entry(gid).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(gid, count)| {
+            json!({
+                "@odata.type": "#microsoft.graph.group",
+                "id": gid,
+                "displayName": format!("group-{gid}"),
+                "securityEnabled": true,
+                "memberCount": count,
+            })
+        })
+        .collect()
 }
 
 /// `GET /v1.0/users/{id}` — looks up a user in the token's tenant by `oid` or `upn`.
@@ -99,7 +283,7 @@ pub async fn graph_get_user(
     Path(user_id): Path<String>,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(&state, &headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -126,7 +310,7 @@ pub async fn graph_user_member_of(
     Path(user_id): Path<String>,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(&state, &headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -168,7 +352,7 @@ pub async fn graph_check_member_groups(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(&state, &headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -198,53 +382,13 @@ pub async fn graph_check_member_groups(
     )
 }
 
-/// `GET /v1.0/groups` — aggregates unique groups across tenant users with member counts.
-pub async fn graph_list_groups(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let Ok(users) = state.store.list_users(&claims.tid).await else {
-        return internal_error();
-    };
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for user in &users {
-        for gid in &user.groups {
-            *counts.entry(gid.clone()).or_insert(0) += 1;
-        }
-    }
-    let value: Vec<Value> = counts
-        .into_iter()
-        .map(|(gid, count)| {
-            json!({
-                "@odata.type": "#microsoft.graph.group",
-                "id": gid,
-                "displayName": format!("group-{gid}"),
-                "securityEnabled": true,
-                "memberCount": count,
-            })
-        })
-        .collect();
-    let base = resolve_base_url(&state, &headers);
-    json_response(
-        StatusCode::OK,
-        &json!({
-            "@odata.context": format!("{base}/v1.0/$metadata#groups"),
-            "value": value,
-        }),
-    )
-}
-
 /// `GET /v1.0/groups/{id}` — returns metadata and member count for one aggregated group.
 pub async fn graph_get_group(
     State(state): State<HttpState>,
     Path(group_id): Path<String>,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(&state, &headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -288,7 +432,7 @@ pub async fn graph_group_members(
     Path(group_id): Path<String>,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(&state, &headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -321,64 +465,12 @@ pub async fn graph_group_members(
     )
 }
 
-/// `GET /v1.0/applications` — lists tenant applications (NEVER exposes `client_secret`).
-pub async fn graph_list_applications(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let Ok(apps) = state.store.list_applications(&claims.tid).await else {
-        return internal_error();
-    };
-    let value: Vec<Value> = apps
-        .into_iter()
-        .map(|app| graph_app_value(&app, false))
-        .collect();
-    let base = resolve_base_url(&state, &headers);
-    json_response(
-        StatusCode::OK,
-        &json!({
-            "@odata.context": format!("{base}/v1.0/$metadata#applications"),
-            "value": value,
-        }),
-    )
-}
-
-/// `GET /v1.0/servicePrincipals` — lists tenant service principals (NEVER exposes `client_secret`).
-pub async fn graph_list_service_principals(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    let Ok(apps) = state.store.list_applications(&claims.tid).await else {
-        return internal_error();
-    };
-    let value: Vec<Value> = apps
-        .into_iter()
-        .map(|app| graph_app_value(&app, true))
-        .collect();
-    let base = resolve_base_url(&state, &headers);
-    json_response(
-        StatusCode::OK,
-        &json!({
-            "@odata.context": format!("{base}/v1.0/$metadata#servicePrincipals"),
-            "value": value,
-        }),
-    )
-}
-
 /// `GET /v1.0/organization` — returns tenant organization metadata (`id`, `displayName`, `verifiedDomains`).
 pub async fn graph_organization(
     State(state): State<HttpState>,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let claims = match authenticate_bearer(&state, &headers).await {
+    let claims = match authenticate(&state, &headers).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -496,6 +588,18 @@ fn not_found_graph(message: &str) -> Response<Body> {
         &json!({
             "error": {
                 "code": "Request_ResourceNotFound",
+                "message": message,
+            }
+        }),
+    )
+}
+
+fn forbidden_graph(message: &str) -> Response<Body> {
+    json_response(
+        StatusCode::FORBIDDEN,
+        &json!({
+            "error": {
+                "code": "Authorization_RequestDenied",
                 "message": message,
             }
         }),

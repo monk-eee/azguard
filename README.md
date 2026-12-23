@@ -92,6 +92,45 @@ Then point any combination of resource emulators at Azguard's live JWKS URL (`ht
 | **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.1.3` |
 | **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.2` |
 
+## Use with Azure SQL
+
+Microsoft's [Azure SQL Database container](https://mcr.microsoft.com/artifact/mar/mssql/azure-sql-db-server/about) can use Azguard as its Entra tenant, so apps sign in with a managed identity or `Active Directory Default` instead of a password.
+
+Run Azguard with `--graph-shim` and HTTPS on port 443, because the engine can't be given another port. Give it a stable name such as `identity.example.internal`, then set these on the SQL container:
+
+| Variable | Value |
+| --- | --- |
+| `MSSQL_AAD_FEDERATION_METADATA_ENDPOINT` | `identity.example.internal` (the name only: a URL crashes the engine) |
+| `MSSQL_AAD_AUTHENTICATION_ENDPOINT` | `identity.example.internal` |
+| `MSSQL_AAD_MS_GRAPH_END_POINT` | `identity.example.internal` |
+| `MSSQL_AAD_ISSUER_URL`, `MSSQL_AAD_STS_URL` | `https://identity.example.internal/` |
+| `MSSQL_AAD_PRIMARY_TENANT` | Your seeded tenant ID |
+| `MSSQL_AAD_CLIENT_ID` | An app seeded for the engine itself |
+| `MSSQL_AAD_CERTIFICATE_FILE_PATH` | A `.pfx` for that app, with an empty export password |
+| `MSSQL_AAD_SERVER_ADMIN_NAME`, `_SID`, `_TYPE` | The seeded user who administers the server: name, object ID, and `0` |
+
+Then:
+
+- **Register the engine's certificate** in the seed. It holds only the public part:
+
+  ```toml
+  [[apps]]
+  tenant = "contoso-local"
+  client_id = "5a1e0000-0000-4000-8000-0000000000e1"
+  display_name = "sql-engine"
+  certificates = ["""
+  -----BEGIN CERTIFICATE-----
+  ...
+  -----END CERTIFICATE-----
+  """]
+  ```
+
+- **Trust Azguard's certificate** by copying its CA into `/var/opt/mssql/security/ca-certificates/` in the SQL container.
+- **Send `login.windows.net` to Azguard, for the SQL container only.** `CREATE USER ... FROM EXTERNAL PROVIDER` uses that fixed name, so Azguard's certificate must cover it too. Signing in doesn't need it.
+- **Keep Azguard's keys** with `--location`. The engine caches them, so if Azguard restarts with new keys, sign-in fails until SQL restarts.
+
+You don't need to register Azure SQL itself. Azguard names groups `group-<id>`, so use that name in `CREATE USER`. [ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md) lists what is and isn't tested.
+
 ## Use in CI (GitHub Actions & Azure DevOps)
 
 ### GitHub Actions

@@ -1,7 +1,10 @@
 //! On-Behalf-Of (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`) handler for Azguard
 //! `v0.3.0`: exchanges a validated incoming user RS256 assertion for a downstream API token.
 
-use crate::http::{HttpState, internal_error, json_response, now_iso, now_secs, resolve_base_url};
+use crate::http::{
+    HttpState, internal_error, json_response, now_iso, now_secs, resolve_base_url,
+    resource_token_shape, token_issuer,
+};
 use crate::store::TenantRecord;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
@@ -202,6 +205,7 @@ pub async fn handle_obo_grant(
         }
         None => (target.to_owned(), TokenVersion::V2, Vec::new(), Vec::new()),
     };
+    let (aud, version) = resource_token_shape(target, aud, version);
 
     let mut delegated = Vec::new();
     for part in scope.split_whitespace() {
@@ -220,10 +224,7 @@ pub async fn handle_obo_grant(
 
     let base = resolve_base_url(state, headers);
     let base_trimmed = base.trim_end_matches('/');
-    let iss = match version {
-        TokenVersion::V2 => format!("{base_trimmed}/{}/v2.0", tenant.tenant_id),
-        TokenVersion::V1 => format!("{base_trimmed}/{}/", tenant.tenant_id),
-    };
+    let iss = token_issuer(&base, &tenant.tenant_id, version);
 
     let user_record = state
         .store

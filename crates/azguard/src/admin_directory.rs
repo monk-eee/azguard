@@ -18,7 +18,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{Response, StatusCode};
 use axum::routing::{delete, get};
-use azguard_oidc::TokenVersion;
+use azguard_oidc::{ClientCertificate, TokenVersion};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -39,6 +39,8 @@ pub struct AdminAppView {
     pub scopes: Vec<String>,
     pub federated_subjects: Vec<String>,
     pub federated_issuers: Vec<String>,
+    /// SHA-1 thumbprints of the registered certificates, as sent in a JWT `x5t` header.
+    pub certificate_thumbprints: Vec<String>,
 }
 
 impl From<ApplicationRecord> for AdminAppView {
@@ -60,6 +62,11 @@ impl From<ApplicationRecord> for AdminAppView {
             scopes: app.scopes,
             federated_subjects: app.federated_subjects,
             federated_issuers: app.federated_issuers,
+            certificate_thumbprints: app
+                .certificates
+                .iter()
+                .map(ClientCertificate::x5t)
+                .collect(),
         }
     }
 }
@@ -295,6 +302,8 @@ struct CreateAppRequest {
     federated_subjects: Vec<String>,
     #[serde(default)]
     federated_issuers: Vec<String>,
+    #[serde(default)]
+    certificates: Vec<String>,
 }
 
 async fn create_app(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
@@ -359,6 +368,20 @@ async fn create_app(State(state): State<AdminExtState>, body: Body) -> Response<
             );
         }
     };
+    let certificates = match req
+        .certificates
+        .iter()
+        .map(|text| ClientCertificate::parse(text))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(certificates) => certificates,
+        Err(err) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": err.to_string() }),
+            );
+        }
+    };
     let record = ApplicationRecord {
         tenant_id: tenant.tenant_id,
         client_id,
@@ -373,6 +396,7 @@ async fn create_app(State(state): State<AdminExtState>, body: Body) -> Response<
         scopes: req.scopes,
         federated_subjects: req.federated_subjects,
         federated_issuers: req.federated_issuers,
+        certificates,
     };
     match state.store.upsert_application(&record).await {
         Ok(()) => json_response(StatusCode::CREATED, &AdminAppView::from(record)),
