@@ -22,7 +22,7 @@ All notable changes to Azguard are documented in this file.
 - **A log file that can't be opened stops the start.** Azguard says why and ends.
   Before, it ran without a log and didn't mention it.
 - **A normal stop saves writes that are still queued.** Azguard waits up to 5 seconds
-  for them before it ends.
+  for them before it ends. Changes that Azguard had confirmed were never at risk.
 
 ### Changed
 
