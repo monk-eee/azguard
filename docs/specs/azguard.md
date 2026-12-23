@@ -265,8 +265,10 @@ scopes = ["access_as_user"]
 ## 10. Local safety and explicit non-goals
 
 ### Safety rules (non-negotiable)
-- **Loopback by default:** binds `127.0.0.1` unless explicitly overridden. `--test-clock`, `--fault-injection`, and `/admin/tokens/mint` refuse non-loopback binds unless explicitly opted in for an isolated container network (`--allow-unsafe-remote-admin` or equivalent explicit flag).
-- **Admin changes:** every admin request that changes state needs a loopback bind or `--allow-remote-admin-mint`. POSTs that change state must send `Content-Type: application/json`.
+- **Loopback by default:** binds `127.0.0.1` unless `--bind` says otherwise. `--test-clock` and `--fault-injection` always refuse a non-loopback bind. Admin changes, including `/admin/tokens/mint`, need `--allow-remote-admin-mint` there.
+- **Admin changes:** POSTs that change state must send `Content-Type: application/json`.
+- **Admin callers:** the admin listener refuses requests from other websites. On loopback it answers loopback names; on any other address it also answers IP addresses, single-label names and private suffixes. `--allow-admin-host` adds names.
+- **Host names:** the sign-in and token listener answers local, private and configured names only (`--public-url`, `--tls-host`, `--allow-host`). It checks `Origin` only for `POST /device`, because web apps on other origins sign in through the rest.
 - **Synthetic identity boundary:** Azguard never signs with, imports, or proxies real Microsoft Entra ID keys or credentials. Issuer URLs reflect Azguard's own local authority by default (never silently spoofing `login.microsoftonline.com`).
 - **Redaction everywhere:** tokens, private keys, client secrets, auth codes, and refresh tokens are never logged, printed in error messages, or written raw into cassettes.
 - **No silent downgrade:** unsigned (`alg: none`) or algorithm-confused assertions are rejected; `client_secret` uses constant-time comparison.

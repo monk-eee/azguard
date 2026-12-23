@@ -20,14 +20,14 @@ publish = ["crates-io"]
 azguard-oidc = { version = "=0.2.0", path = "crates/azguard-oidc" }
 
 # Published Azuniverse platform crates (exact pins; never git dependencies).
-azuniverse-bench = { version = "=0.3.0" }
-azuniverse-clock = { version = "=0.3.0", default-features = false }
-azuniverse-faults = { version = "=0.3.0" }
-azuniverse-identity = { version = "=0.3.0" }
-azuniverse-runtime = { version = "=0.3.0" }
-azuniverse-seed = { version = "=0.3.0", default-features = false }
-azuniverse-store = { version = "=0.3.0" }
-azuniverse-tls = { version = "=0.3.0" }
+azuniverse-bench = { version = "=0.3.4" }
+azuniverse-clock = { version = "=0.3.4", default-features = false }
+azuniverse-faults = { version = "=0.3.4" }
+azuniverse-identity = { version = "=0.3.4" }
+azuniverse-runtime = { version = "=0.3.4" }
+azuniverse-seed = { version = "=0.3.4", default-features = false }
+azuniverse-store = { version = "=0.3.4" }
+azuniverse-tls = { version = "=0.3.4" }
 
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "http2", "json", "query", "tokio"] }
 base64 = "0.23"

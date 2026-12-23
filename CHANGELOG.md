@@ -6,6 +6,16 @@ All notable changes to Azguard are documented in this file.
 
 ### Security
 
+- **Azguard refuses admin requests from other websites.** Upgrade if you run
+  Azguard 0.2.0 or earlier. On loopback, the admin listener answers
+  `localhost`, `127.0.0.1` and `[::1]`. On any other address, as in the
+  container image, it also answers IP addresses, single-label names and private
+  suffixes, so `http://azguard:10051/admin/tokens/mint` works from another
+  container without a new flag. For any other name, use
+  `--allow-admin-host NAME` or a comma-separated `AZGUARD_ALLOW_ADMIN_HOST`.
+  Refusals are JSON with status 403. `/healthz` and `/readyz` answer any name.
+- **The `/device` page only takes answers from itself.** Azguard refuses a
+  device code approval or denial that another website posts.
 - **Admin changes need the same opt-in as minting.** Key rotation, token
   revocation and device code approval or denial now return 403 on a
   non-loopback bind unless you pass `--allow-remote-admin-mint`. Before, only
@@ -17,6 +27,12 @@ All notable changes to Azguard are documented in this file.
   `-H "Content-Type: application/json"` to scripts that call, for example,
   `POST /admin/keys/rotate` without a body. `azguard keys rotate` sends it from
   this version, so use a CLI at least as new as the server.
+- **The sign-in and token listener refuses names it doesn't know.** It answers
+  `localhost`, IP addresses, single-label names such as `azguard`, names ending
+  in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, and the names in
+  `--public-url` and `--tls-host`. Anything else gets 403. If you reach Azguard
+  by another name, start it with `--allow-host NAME` or set
+  `AZGUARD_ALLOW_HOST` to a comma-separated list.
 
 ## [0.2.0] - 2026-12-20
 

@@ -7,7 +7,7 @@ use azguard::{RunningServer, ServerOptions, start_server};
 use azguard_oidc::oauth::DeviceAuthorizationResponse;
 use azuniverse_clock::{Clock, TestClock};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults};
+use azuniverse_runtime::{AdminAccess, RuntimeArgs, RuntimeDefaults};
 use clap::Parser;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -95,6 +95,8 @@ async fn start_dir_server_on(
         managed_identity_secret: Some("test-mi-secret".to_owned()),
         managed_identity_roles: Vec::new(),
         graph_shim: true,
+        allow_hosts: Vec::new(),
+        admin_access: AdminAccess::new().allow_hosts(["azguard".parse().expect("host")]),
         allow_remote_admin_mint,
         host_admin_url: None,
         shutdown_on_stdin_eof: false,
@@ -114,7 +116,10 @@ async fn http_raw(
     body: &[u8],
 ) -> (u16, String, String) {
     let mut stream = TcpStream::connect(addr).await.expect("connect");
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers.iter().any(|(name, _)| *name == "Host") {
+        req.push_str(&format!("Host: {addr}\r\n"));
+    }
     if !body.is_empty() {
         req.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
@@ -589,6 +594,142 @@ fn admin_posts_must_say_they_send_json() {
         let (status, _, _) =
             http_raw(srv.admin_addr, "POST", "/admin/keys/rotate", &json, b"").await;
         assert_eq!(status, 200);
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn other_websites_can_neither_read_nor_change_admin_state() {
+    boot_test(async {
+        let (srv, clock) = start_dir_server(1_770_000_000).await;
+        let admin = srv.admin_addr;
+        let own = admin.to_string();
+        let foreign = format!("other.example:{}", admin.port());
+        let foreign_origin = format!("http://{foreign}");
+        let before = admin_state(admin, &clock).await;
+        for content_type in ["application/json", "text/plain"] {
+            for sender in [
+                [("Host", own.as_str()), ("Origin", "https://other.example")],
+                [
+                    ("Host", foreign.as_str()),
+                    ("Origin", foreign_origin.as_str()),
+                ],
+            ] {
+                let headers = [sender[0], sender[1], ("Content-Type", content_type)];
+                for (method, path, body) in WRITES {
+                    let (status, _, reply) =
+                        http_raw(admin, method, path, &headers, body.as_bytes()).await;
+                    assert_eq!(status, 403, "{method} {path} {headers:?}");
+                    let reply: Value = serde_json::from_str(&reply).expect("json refusal");
+                    assert_eq!(reply["error"], "forbidden");
+                    assert!(reply.get("access_token").is_none());
+                }
+            }
+        }
+        assert_eq!(admin_state(admin, &clock).await, before);
+
+        for path in [
+            "/status",
+            "/admin/directory",
+            "/admin/apps",
+            "/admin/keys",
+            "/admin/tokens/revocations",
+            "/admin/device/pending",
+            "/missing",
+        ] {
+            let headers = [("Host", foreign.as_str())];
+            assert_eq!(
+                http_raw(admin, "GET", path, &headers, b"").await.0,
+                403,
+                "{path}"
+            );
+        }
+
+        // A name the user added works on any published port.
+        let named = [
+            ("Host", "azguard:10051"),
+            ("Content-Type", "application/json"),
+        ];
+        let mint = br#"{"audience":"api://orders"}"#;
+        assert_eq!(
+            http_raw(admin, "POST", "/admin/tokens/mint", &named, mint)
+                .await
+                .0,
+            200
+        );
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn containers_mint_by_service_name_only_with_the_opt_in() {
+    boot_test(async {
+        let peer = [
+            ("Host", "identity:10051"),
+            ("Content-Type", "application/json"),
+        ];
+        let mint = br#"{"audience":"api://orders"}"#;
+        for (bind, opt_in, expected) in [
+            ("0.0.0.0", true, 200),
+            ("0.0.0.0", false, 403),
+            ("127.0.0.1", true, 403),
+        ] {
+            let (srv, _) = start_dir_server_on(bind, opt_in, 1_770_000_000).await;
+            let admin = SocketAddr::from(([127, 0, 0, 1], srv.admin_addr.port()));
+            let (status, _, _) = http_raw(admin, "POST", "/admin/tokens/mint", &peer, mint).await;
+            assert_eq!(status, expected, "{bind} {opt_in}");
+            srv.stop().await;
+        }
+    });
+}
+
+#[test]
+fn device_codes_are_answered_only_from_the_own_page() {
+    boot_test(async {
+        let (srv, _) = start_dir_server(1_770_000_000).await;
+        let form = ("Content-Type", "application/x-www-form-urlencoded");
+        let start = format!("client_id={ORDERS_API}&scope=openid");
+        let path = format!("/{TID}/oauth2/v2.0/devicecode");
+        let (status, _, body) =
+            http_raw(srv.http_addr, "POST", &path, &[form], start.as_bytes()).await;
+        assert_eq!(status, 200, "{body}");
+        let code: DeviceAuthorizationResponse = serde_json::from_str(&body).expect("code");
+        let answer = format!("user_code={}&user_oid={ALICE_OID}", code.user_code);
+
+        let own = format!("http://{}", srv.http_addr);
+        let pending = |admin| http_raw(admin, "GET", "/admin/device/pending", &[], b"");
+        let (_, _, before) = pending(srv.admin_addr).await;
+        assert!(before.contains(&code.user_code), "{before}");
+        for origins in [
+            vec![("Origin", "https://other.example")],
+            vec![("Origin", "null")],
+            vec![("Origin", own.as_str()), ("Origin", own.as_str())],
+        ] {
+            let headers = [&[form][..], &origins].concat();
+            let (status, _, body) = http_raw(
+                srv.http_addr,
+                "POST",
+                "/device",
+                &headers,
+                answer.as_bytes(),
+            )
+            .await;
+            assert_eq!(status, 403, "{origins:?}");
+            assert!(body.contains("invalid_request"), "{body}");
+        }
+        assert_eq!(pending(srv.admin_addr).await.2, before);
+
+        let headers = [form, ("Origin", own.as_str())];
+        let (status, _, _) = http_raw(
+            srv.http_addr,
+            "POST",
+            "/device",
+            &headers,
+            answer.as_bytes(),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(!pending(srv.admin_addr).await.2.contains(&code.user_code));
         srv.stop().await;
     });
 }
