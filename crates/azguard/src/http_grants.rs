@@ -315,27 +315,6 @@ pub async fn handle_refresh_token_grant(
         Err(_) => return internal_error(),
     };
 
-    if let Ok(Some(_nbf)) = state
-        .store
-        .revocation_not_before(
-            &tenant.tenant_id,
-            &user.oid,
-            Some(&caller.client_id),
-            "",
-            grant.issued_at_secs,
-        )
-        .await
-    {
-        let _ = use_up(state, ticket, tenant).await;
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::interaction_required_cae(
-                "Refresh token blocked by Continuous Access Evaluation revocation.",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
-    }
-
     let scope = form
         .get("scope")
         .filter(|s| !s.is_empty())
@@ -440,6 +419,15 @@ async fn use_up(
             Ok(RefreshOutcome::Rotated(record)) => return Ok(Some(record.new_refresh_token)),
             Ok(RefreshOutcome::NotFound) => "Refresh token was not found.",
             Ok(RefreshOutcome::Expired) => "Refresh token has expired.",
+            Ok(RefreshOutcome::SessionRevoked) => {
+                return Err(json_response(
+                    StatusCode::BAD_REQUEST,
+                    &OAuthErrorBody::interaction_required_cae(
+                        "Refresh token blocked by Continuous Access Evaluation revocation.",
+                        now_iso(state.clock.as_ref()),
+                    ),
+                ));
+            }
             Ok(RefreshOutcome::ReusedAndFamilyRevoked) => {
                 "Refresh token was already used; token family has been revoked."
             }

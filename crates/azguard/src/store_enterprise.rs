@@ -2,7 +2,7 @@
 
 use crate::store::GuardStore;
 use azuniverse_store::StoreError;
-use azuniverse_store::rusqlite::params;
+use azuniverse_store::rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 
 /// Subject category targeted by a CAE revocation event.
@@ -93,38 +93,7 @@ impl GuardStore {
         let appid = appid.map(str::to_owned);
         let uti = uti.to_owned();
         self.store
-            .read(move |tx| -> Result<Option<i64>, StoreError> {
-                let mut stmt = tx.prepare(
-                    "SELECT subject_kind, subject_id, not_before_secs FROM revocations
-                     WHERE tenant_id = ?1",
-                )?;
-                let rows = stmt.query_map(params![tid], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                })?;
-                let mut latest: Option<i64> = None;
-                for row in rows {
-                    let (kind, sid, nbf) = row?;
-                    let matched = match kind.as_str() {
-                        "uti" => sid == uti,
-                        "oid" => sid.eq_ignore_ascii_case(&oid) && iat_secs < nbf,
-                        "appid" => {
-                            appid
-                                .as_deref()
-                                .is_some_and(|a| sid.eq_ignore_ascii_case(a))
-                                && iat_secs < nbf
-                        }
-                        _ => false,
-                    };
-                    if matched {
-                        latest = Some(latest.map_or(nbf, |prev| prev.max(nbf)));
-                    }
-                }
-                Ok(latest)
-            })
+            .read(move |tx| revoked_not_before(tx, &tid, &oid, appid.as_deref(), &uti, iat_secs))
             .await?
     }
 
@@ -158,4 +127,39 @@ impl GuardStore {
             })
             .await?
     }
+}
+
+pub(crate) fn revoked_not_before(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    oid: &str,
+    appid: Option<&str>,
+    uti: &str,
+    iat_secs: i64,
+) -> Result<Option<i64>, StoreError> {
+    let mut stmt = tx.prepare(
+        "SELECT subject_kind, subject_id, not_before_secs FROM revocations
+         WHERE tenant_id = ?1",
+    )?;
+    let rows = stmt.query_map(params![tenant_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut latest: Option<i64> = None;
+    for row in rows {
+        let (kind, sid, nbf) = row?;
+        let matched = match kind.as_str() {
+            "uti" => sid == uti,
+            "oid" => sid.eq_ignore_ascii_case(oid) && iat_secs < nbf,
+            "appid" => appid.is_some_and(|a| sid.eq_ignore_ascii_case(a)) && iat_secs < nbf,
+            _ => false,
+        };
+        if matched {
+            latest = Some(latest.map_or(nbf, |prev| prev.max(nbf)));
+        }
+    }
+    Ok(latest)
 }

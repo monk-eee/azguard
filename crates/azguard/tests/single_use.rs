@@ -10,12 +10,14 @@ use azguard::http_grants::{
 };
 use azguard::seed::apply_seed_file;
 use azguard::store::GuardStore;
+use azguard::store_enterprise::RevocationSubject;
 use azguard::store_grants::NewAuthCode;
 use azuniverse_clock::Clock;
 use azuniverse_runtime::exec;
 use azuniverse_store::Location;
 use std::collections::HashMap;
 use std::panic::resume_unwind;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
@@ -67,23 +69,30 @@ type Event = Box<dyn FnOnce() + Send>;
 
 /// Runs an event when it is read for the nth time. Every step of a sign-in reads the clock.
 #[derive(Default)]
-struct StepClock(Mutex<Option<(usize, Event)>>);
+struct StepClock {
+    next: Mutex<Option<(usize, Event)>>,
+    ahead_secs: AtomicU64,
+}
 
 impl StepClock {
     fn at_reading(&self, nth: usize, event: impl FnOnce() + Send + 'static) {
-        *self.0.lock().unwrap() = Some((nth, Box::new(event)));
+        *self.next.lock().unwrap() = Some((nth, Box::new(event)));
+    }
+
+    fn advance(&self, secs: u64) {
+        self.ahead_secs.fetch_add(secs, Ordering::SeqCst);
     }
 
     /// Whether the event ran. If not, it no longer will.
     fn event_ran(&self) -> bool {
-        self.0.lock().unwrap().take().is_none()
+        self.next.lock().unwrap().take().is_none()
     }
 }
 
 impl Clock for StepClock {
     fn now(&self) -> SystemTime {
         let due = {
-            let mut next = self.0.lock().unwrap();
+            let mut next = self.next.lock().unwrap();
             if let Some((left, _)) = next.as_mut() {
                 *left -= 1;
             }
@@ -92,7 +101,7 @@ impl Clock for StepClock {
         if let Some((_, event)) = due {
             event();
         }
-        UNIX_EPOCH + Duration::from_secs(1_767_225_600)
+        UNIX_EPOCH + Duration::from_secs(1_767_225_600 + self.ahead_secs.load(Ordering::SeqCst))
     }
 }
 
@@ -360,5 +369,32 @@ async fn approving_a_device_code_during_a_poll_never_loses_it() {
             let second = poll(lab.state.clone(), issued.device_code).await.unwrap();
             assert_eq!(second, StatusCode::OK, "at clock reading {reading}");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_during_a_refresh_stops_it() {
+    let lab = Lab::new().await;
+    for reading in 1.. {
+        let ticket = lab.ticket(Kind::RefreshToken).await;
+        lab.clock.advance(10);
+        let now = lab.clock.now_millis() / 1000;
+        let store = lab.state.store.clone();
+        lab.clock.at_reading(reading, move || {
+            let revoke = store.record_revocation(TID, RevocationSubject::Oid, ALICE, now, None);
+            block_in_place(|| Handle::current().block_on(revoke)).unwrap();
+        });
+        let state = lab.state.clone();
+        let (status, error) = tokio::spawn(async move {
+            redeem_with(&state, Kind::RefreshToken, &ticket, Wrong::Nothing).await
+        })
+        .await
+        .unwrap();
+        if !lab.clock.event_ran() {
+            assert_eq!(status, StatusCode::OK);
+            assert!(reading > 2, "the refresh hardly read the clock");
+            break;
+        }
+        assert_eq!(error, "interaction_required", "at clock reading {reading}");
     }
 }

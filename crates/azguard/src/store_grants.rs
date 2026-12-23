@@ -1,6 +1,7 @@
 //! Interactive OAuth 2.0 grant persistence (`auth_codes`, rotating `refresh_tokens`, `device_codes`).
 
 use crate::store::{GuardStore, UserRecord};
+use crate::store_enterprise::revoked_not_before;
 use azguard_oidc::sha256_hex;
 use azuniverse_store::StoreError;
 use azuniverse_store::rusqlite::{OptionalExtension as _, Transaction, params};
@@ -66,7 +67,6 @@ pub struct UserGrant {
     pub client_id: String,
     pub user_oid: String,
     pub scope: String,
-    pub issued_at_secs: i64,
 }
 
 /// Outcome of rotating a refresh token (enforcing family revocation on replay).
@@ -75,6 +75,8 @@ pub enum RefreshOutcome {
     Rotated(RefreshTokenRecord),
     NotFound,
     Expired,
+    /// The user or app was revoked after the token was issued.
+    SessionRevoked,
     ReusedAndFamilyRevoked,
 }
 
@@ -229,8 +231,7 @@ impl GuardStore {
             .read(move |tx| -> Result<Option<UserGrant>, StoreError> {
                 Ok(tx
                     .query_row(
-                        "SELECT tenant_id, client_id, user_oid, scope, issued_at_secs
-                         FROM refresh_tokens
+                        "SELECT tenant_id, client_id, user_oid, scope FROM refresh_tokens
                          WHERE token_hash = ?1 AND revoked_at_secs IS NULL
                            AND expires_at_secs >= ?2",
                         params![hash, now],
@@ -240,7 +241,6 @@ impl GuardStore {
                                 client_id: r.get(1)?,
                                 user_oid: r.get(2)?,
                                 scope: r.get(3)?,
-                                issued_at_secs: r.get(4)?,
                             })
                         },
                     )
@@ -360,7 +360,8 @@ impl GuardStore {
     }
 
     /// Atomically rotates a refresh token. Replaying an already-rotated/revoked token revokes the
-    /// entire `family_id` and fails closed.
+    /// entire `family_id` and fails closed. A token whose user or app was revoked
+    /// since it was issued is used up without a replacement.
     ///
     /// # Errors
     ///
@@ -440,6 +441,18 @@ impl GuardStore {
                     "UPDATE refresh_tokens SET revoked_at_secs = ?1 WHERE token_hash = ?2",
                     params![now, old_hash],
                 )?;
+                if revoked_not_before(
+                    tx,
+                    &tenant_id,
+                    &user_oid,
+                    Some(&client_id),
+                    "",
+                    issued_at_secs,
+                )?
+                .is_some()
+                {
+                    return Ok(RefreshOutcome::SessionRevoked);
+                }
                 tx.execute(
                     "INSERT INTO refresh_tokens (
                         token_hash, family_id, tenant_id, client_id, user_oid, scope,
