@@ -445,3 +445,31 @@ async fn used_refresh_tokens_are_kept_until_their_session_is_over() {
     sign_in().await;
     assert!(matches!(rotate(newest).await, RefreshOutcome::NotFound));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_stops_refresh_tokens_from_the_same_second_but_not_new_ones() {
+    for (subject, id) in [
+        (RevocationSubject::Oid, ALICE.to_uppercase()),
+        (RevocationSubject::Appid, APP.to_owned()),
+    ] {
+        let lab = Lab::new().await;
+        let now = lab.clock.now_millis() / 1000;
+        let refresh = async |token: &str| {
+            redeem_with(&lab.state, Kind::RefreshToken, token, Wrong::Nothing).await
+        };
+        let before = lab.ticket(Kind::RefreshToken).await;
+        let revoke = lab
+            .state
+            .store
+            .record_revocation(TID, subject, &id, now, None);
+        revoke.await.unwrap();
+        assert_eq!(
+            refresh(&before).await.1,
+            "interaction_required",
+            "{subject:?}"
+        );
+
+        let after = lab.ticket(Kind::RefreshToken).await;
+        assert_eq!(refresh(&after).await.0, StatusCode::OK, "{subject:?}");
+    }
+}

@@ -38,7 +38,8 @@ pub struct RevocationRecord {
 
 impl GuardStore {
     /// Records a CAE revocation rule invalidating tokens issued before `not_before_secs`
-    /// (or matching `uti` unconditionally).
+    /// (or matching `uti` unconditionally), and refresh tokens that exist already from that
+    /// second.
     ///
     /// # Errors
     ///
@@ -62,6 +63,23 @@ impl GuardStore {
                     params![tid, kind, sid, not_before_secs, reason],
                 )?;
                 let id = tx.last_insert_rowid();
+                // Times are whole seconds. These tokens exist already, so they are older, unlike
+                // one that is issued later in the same second.
+                let owner = match subject_kind {
+                    RevocationSubject::Oid => Some("user_oid"),
+                    RevocationSubject::Appid => Some("client_id"),
+                    RevocationSubject::Uti => None,
+                };
+                if let Some(owner) = owner {
+                    tx.execute(
+                        &format!(
+                            "UPDATE refresh_tokens SET issued_at_secs = issued_at_secs - 1
+                             WHERE tenant_id = ?1 AND lower({owner}) = lower(?2)
+                               AND issued_at_secs = ?3"
+                        ),
+                        params![tid, sid, not_before_secs],
+                    )?;
+                }
                 Ok(RevocationRecord {
                     id,
                     tenant_id: tid,
