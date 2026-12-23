@@ -32,6 +32,11 @@ All notable changes to Azguard are documented in this file.
 
 ### Changed
 
+- **A bug that makes one request fail no longer stops Azguard.** Before, a panic while
+  answering a request ended the process, and with `--in-memory` everything in it was
+  lost. Now that request gets a 500, or its connection closes, and all others go on. The
+  log has an error with the place in the code, and `/status` reports `health` as
+  `degraded` with the number of panics. Please report it.
 - **For users of the azguard crate:** `RefreshOutcome` has a new variant,
   `SessionRevoked`, so a `match` that lists every variant needs one more arm. It's now
   `#[non_exhaustive]`: add a `_` arm.

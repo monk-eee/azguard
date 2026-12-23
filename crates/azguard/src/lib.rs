@@ -30,8 +30,9 @@ use crate::store::GuardStore;
 use crate::tls::{TlsBundle, prepare_tls};
 use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_runtime::{
-    Admin, AdminAccess, AllowedHost, RuntimeConfig, Shutdown, TlsListener, bind_admin, exec,
-    serve_admin, serve_arty, shutdown_on_signal,
+    Admin, AdminAccess, AllowedHost, HealthRegistry, PanicGuard, RuntimeConfig, Shutdown,
+    TlsListener, bind_admin, carry_request, exec, serve_admin_guarded, serve_arty_guarded,
+    shutdown_on_signal,
 };
 use azuniverse_store::{DiskLayout, Location};
 use ohno::{AppError, IntoAppError as _};
@@ -215,15 +216,28 @@ pub async fn start_server(
 
     let shutdown = Shutdown::new();
 
-    // Serve Entra OIDC/OAuth2/MI router directly on `arty` via `serve_arty`.
+    // A panic ends only its own request. Codes and tokens are used up last, and each change
+    // is one transaction, so nothing is left half done.
+    let panics = PanicGuard::new(|panic| tracing::error!("{panic}"));
+    azuniverse_store::set_caller_scope(carry_request);
+    let health = HealthRegistry::new();
+    health.register(Arc::new(panics.clone()));
+
+    // Serve Entra OIDC/OAuth2/MI router directly on `arty` via `serve_arty_guarded`.
     let http_shutdown = shutdown.clone();
     let http_task = match http_tls {
-        Some(acceptor) => exec::spawn(serve_arty(
+        Some(acceptor) => exec::spawn(serve_arty_guarded(
             TlsListener::new(http_listener, acceptor),
             http_router,
             http_shutdown,
+            panics.clone(),
         )),
-        None => exec::spawn(serve_arty(http_listener, http_router, http_shutdown)),
+        None => exec::spawn(serve_arty_guarded(
+            http_listener,
+            http_router,
+            http_shutdown,
+            panics.clone(),
+        )),
     };
 
     // Bind and serve the Azuniverse admin server on port 10051.
@@ -237,6 +251,7 @@ pub async fn start_server(
     let mut admin = Admin::new("azguard", env!("CARGO_PKG_VERSION"))
         .with_access(options.admin_access.clone())
         .with_clock(Arc::clone(&clock))
+        .with_health(health)
         .with_routes(admin_ext_router(AdminExtState {
             store: store.clone(),
             clock: Arc::clone(&clock),
@@ -253,8 +268,9 @@ pub async fn start_server(
     readiness.set_ready(true);
 
     let admin_shutdown = shutdown.clone();
-    let admin_task =
-        exec::spawn(async move { serve_admin(admin_listener, admin, admin_shutdown).await });
+    let admin_task = exec::spawn(async move {
+        serve_admin_guarded(admin_listener, admin, admin_shutdown, panics).await
+    });
 
     let host_reg = match &options.host_admin_url {
         Some(url) => {
