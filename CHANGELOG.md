@@ -4,6 +4,17 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Key rotation no longer holds up sign-ins.** While Azguard made a new signing key,
+  every sign-in waited until it was done. In our tests an app's sign-in then took 93 ms
+  or more; now it takes about 5 ms. Listing the directory holds up sign-ins less too.
+  On Linux, 4 to 8 people signing in at the same moment take 1 to 2 ms longer than
+  before.
+
+### Changed
+
+- Uses azuniverse 0.3.7.
 ## [0.3.1] - 2026-12-24
 
 ### Fixed
