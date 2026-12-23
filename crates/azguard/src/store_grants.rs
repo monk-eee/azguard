@@ -59,6 +59,17 @@ pub struct RefreshTokenRecord {
     pub new_refresh_token: String,
 }
 
+/// Who a refresh token or an approved device code signs in, and for what.
+#[derive(Debug, Clone)]
+pub struct UserGrant {
+    pub tenant_id: String,
+    pub client_id: String,
+    pub user_oid: String,
+    pub scope: String,
+    /// When a refresh token was issued; 0 for a device code.
+    pub issued_at_secs: i64,
+}
+
 /// Outcome of rotating a refresh token (enforcing family revocation on replay).
 #[derive(Debug, Clone)]
 pub enum RefreshOutcome {
@@ -162,6 +173,105 @@ impl GuardStore {
             })
             .await??;
         Ok(raw_code)
+    }
+
+    /// Looks up an authorization code that can still be redeemed, without using it up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on database failure.
+    pub async fn find_auth_code(
+        &self,
+        raw_code: &str,
+    ) -> Result<Option<AuthCodeRecord>, StoreError> {
+        let code_hash = sha256_hex(raw_code);
+        let now = self.clock.now_millis() / 1000;
+        self.store
+            .read(move |tx| -> Result<Option<AuthCodeRecord>, StoreError> {
+                Ok(tx
+                    .query_row(
+                        "SELECT tenant_id, client_id, user_oid, redirect_uri, scope,
+                                nonce, code_challenge, code_challenge_method, expires_at_secs
+                         FROM auth_codes
+                         WHERE code_hash = ?1 AND consumed_at_secs IS NULL
+                           AND expires_at_secs >= ?2",
+                        params![code_hash, now],
+                        |r| {
+                            Ok(AuthCodeRecord {
+                                tenant_id: r.get(0)?,
+                                client_id: r.get(1)?,
+                                user_oid: r.get(2)?,
+                                redirect_uri: r.get(3)?,
+                                scope: r.get(4)?,
+                                nonce: r.get(5)?,
+                                code_challenge: r.get(6)?,
+                                code_challenge_method: r.get(7)?,
+                                expires_at_secs: r.get(8)?,
+                            })
+                        },
+                    )
+                    .optional()?)
+            })
+            .await?
+    }
+
+    /// Looks up a refresh token that can still be used, without rotating it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on database failure.
+    pub async fn find_refresh_token(
+        &self,
+        raw_token: &str,
+    ) -> Result<Option<UserGrant>, StoreError> {
+        self.find_grant(
+            raw_token,
+            "SELECT tenant_id, client_id, user_oid, scope, issued_at_secs FROM refresh_tokens
+             WHERE token_hash = ?1 AND revoked_at_secs IS NULL AND expires_at_secs >= ?2",
+        )
+        .await
+    }
+
+    /// Looks up an approved device code that can still be redeemed, without using it up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on database failure.
+    pub async fn find_approved_device_code(
+        &self,
+        raw_device_code: &str,
+    ) -> Result<Option<UserGrant>, StoreError> {
+        self.find_grant(
+            raw_device_code,
+            "SELECT tenant_id, client_id, user_oid, scope, 0 FROM device_codes
+             WHERE device_code_hash = ?1 AND status = 'approved' AND user_oid IS NOT NULL
+               AND expires_at_secs >= ?2",
+        )
+        .await
+    }
+
+    async fn find_grant(
+        &self,
+        raw: &str,
+        query: &'static str,
+    ) -> Result<Option<UserGrant>, StoreError> {
+        let hash = sha256_hex(raw);
+        let now = self.clock.now_millis() / 1000;
+        self.store
+            .read(move |tx| -> Result<Option<UserGrant>, StoreError> {
+                Ok(tx
+                    .query_row(query, params![hash, now], |r| {
+                        Ok(UserGrant {
+                            tenant_id: r.get(0)?,
+                            client_id: r.get(1)?,
+                            user_oid: r.get(2)?,
+                            scope: r.get(3)?,
+                            issued_at_secs: r.get(4)?,
+                        })
+                    })
+                    .optional()?)
+            })
+            .await?
     }
 
     /// Atomically verifies and consumes an authorization code so it can never be replayed.

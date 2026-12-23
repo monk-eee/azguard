@@ -4,6 +4,14 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **An interrupted sign-in can be tried again.** Azguard used up the sign-in code, device
+  code or refresh token first and made the new tokens afterwards. If a request stopped in
+  between, for example because the client disconnected, the code was gone. With a refresh
+  token it was worse: when the app tried again, Azguard took it for a stolen token and
+  signed the person out. Now it uses them up last.
+
 ## [0.3.1] - 2026-12-24
 
 ### Fixed
