@@ -45,13 +45,11 @@ async Task Check(
     string[] scopes = [$"{api}/access"];
     var url = await app.GetAuthorizationRequestUrl(scopes)
         .WithLoginHint("alice@contoso.local")
-        .WithExtraQueryParameters(new Dictionary<string, (string value, bool includeInCacheKey)>
-        {
-            ["prompt"] = ("none", false),
-        })
+        .WithPrompt(Prompt.NoPrompt)
         .WithPkce(out var verifier)
         .ExecuteAsync();
-    using var reply = await browser.GetAsync(url);
+    // MSAL has no option for prompt=none, which skips Azguard's sign-in page.
+    using var reply = await browser.GetAsync(url + "&prompt=none");
     var query = reply.Headers.Location?.Query
         ?? throw new InvalidOperationException($"{reply.StatusCode}: {await reply.Content.ReadAsStringAsync()}");
     var code = query.TrimStart('?').Split('&').Select(pair => pair.Split('=', 2))

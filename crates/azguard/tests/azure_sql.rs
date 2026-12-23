@@ -479,6 +479,7 @@ fn an_app_signs_in_with_its_registered_certificate_and_nothing_else() {
         let accepted = [
             good.clone(),
             with("exp", json!(NOW + 600)),
+            with("exp", json!(NOW as f64 + 600.25)),
             with("nbf", json!(NOW + 200)),
             with("aud", json!([lab.token_url()])),
         ];
@@ -498,6 +499,7 @@ fn an_app_signs_in_with_its_registered_certificate_and_nothing_else() {
             with("iss", json!(WRITER)),
             with("sub", json!(WRITER)),
             with("exp", json!((NOW - 301).to_string())),
+            with("exp", json!(NOW as f64 - 301.5)),
             with("exp", json!("soon")),
             with("nbf", json!((NOW + 301).to_string())),
             with("nbf", json!("soon")),

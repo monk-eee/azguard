@@ -180,10 +180,14 @@ fn text<'a>(claims: &'a Value, name: &str) -> &'a str {
     claims.get(name).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// Reads a timestamp. The Azure SQL engine sends these as strings.
+/// Reads a timestamp. The Azure SQL engine sends these as strings, and MSAL for Python with
+/// fractions of a second.
 fn seconds(claims: &Value, name: &str) -> Option<i64> {
     let value = claims.get(name)?;
-    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|seconds| seconds as i64))
+        .or_else(|| value.as_str()?.parse().ok())
 }
 
 fn has_audience(claims: &Value, matches: impl Fn(&str) -> bool) -> bool {
