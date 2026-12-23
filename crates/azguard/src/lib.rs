@@ -31,8 +31,7 @@ use crate::tls::{TlsBundle, prepare_tls};
 use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_runtime::{
     Admin, AdminAccess, AllowedHost, HealthRegistry, PanicGuard, RuntimeConfig, Shutdown,
-    TlsListener, bind_admin, carry_request, exec, serve_admin_guarded, serve_arty_guarded,
-    shutdown_on_signal,
+    TlsListener, bind_admin, exec, serve_admin_guarded, serve_arty_guarded, shutdown_on_signal,
 };
 use azuniverse_store::{DiskLayout, Location};
 use ohno::{AppError, IntoAppError as _};
@@ -221,7 +220,6 @@ pub async fn start_server(
     // A panic ends only its own request. Codes and tokens are used up last, and each change
     // is one transaction, so nothing is left half done.
     let panics = PanicGuard::new(|panic| tracing::error!("{panic}"));
-    azuniverse_store::set_caller_scope(carry_request);
     let health = HealthRegistry::new();
     health.register(Arc::new(panics.clone()));
 
