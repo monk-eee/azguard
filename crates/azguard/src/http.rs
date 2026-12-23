@@ -427,20 +427,8 @@ async fn handle_token(
             );
         }
         let base = resolve_base_url(&state, &headers);
-        let token_endpoint = match endpoint_version {
-            TokenVersion::V2 => format!(
-                "{}/{}/oauth2/v2.0/token",
-                base.trim_end_matches('/'),
-                tenant.tenant_id
-            ),
-            TokenVersion::V1 => format!(
-                "{}/{}/oauth2/token",
-                base.trim_end_matches('/'),
-                tenant.tenant_id
-            ),
-        };
-        if let Err(err_body) =
-            verify_client_assertion(&state, &caller, assertion, &token_endpoint).await
+        let endpoints = token_endpoints(&base, &tenant, &tenant_seg);
+        if let Err(err_body) = verify_client_assertion(&state, &caller, assertion, &endpoints).await
         {
             return json_response(StatusCode::UNAUTHORIZED, err_body.as_ref());
         }
@@ -557,11 +545,29 @@ async fn handle_token(
     )
 }
 
+/// This server's token URLs for `tenant`, as clients write them in an assertion's `aud`:
+/// with the tenant's ID, name or domain, or the segment this request used, such as
+/// `common`, and with the v2.0 or v1.0 path.
+fn token_endpoints(base: &str, tenant: &TenantRecord, requested: &str) -> Vec<String> {
+    let base = base.trim_end_matches('/');
+    [
+        tenant.tenant_id.as_str(),
+        &tenant.name,
+        &tenant.domain,
+        requested,
+    ]
+    .into_iter()
+    .flat_map(|name| {
+        ["oauth2/v2.0/token", "oauth2/token"].map(|path| format!("{base}/{name}/{path}"))
+    })
+    .collect()
+}
+
 async fn verify_client_assertion(
     state: &HttpState,
     caller: &ApplicationRecord,
     assertion: &str,
-    token_endpoint: &str,
+    token_endpoints: &[String],
 ) -> Result<(), Box<OAuthErrorBody>> {
     let entries = state.store.load_keys().await.map_err(|_| {
         Box::new(OAuthErrorBody::invalid_client_assertion(
@@ -602,14 +608,22 @@ async fn verify_client_assertion(
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
 
+    let for_token_endpoint = has_audience(&claims, |aud| names_endpoint(aud, token_endpoints));
+
     // 1. Standard private_key_jwt (iss == client_id || sub == client_id).
-    if sub.eq_ignore_ascii_case(&caller.client_id) || iss.eq_ignore_ascii_case(&caller.client_id) {
+    if for_token_endpoint
+        && (sub.eq_ignore_ascii_case(&caller.client_id)
+            || iss.eq_ignore_ascii_case(&caller.client_id))
+    {
         return Ok(());
     }
 
     // 2. AKS / Azure Workload Identity Federation (`api://AzureADTokenExchange` or token endpoint).
     if !caller.federated_subjects.is_empty() {
-        let aud_matches = assertion_aud_matches(&claims, token_endpoint);
+        let aud_matches = for_token_endpoint
+            || has_audience(&claims, |aud| {
+                aud.eq_ignore_ascii_case(WORKLOAD_IDENTITY_AUDIENCE)
+            });
         let sub_matches = caller.federated_subjects.iter().any(|s| s == sub);
         let iss_matches = caller.federated_issuers.is_empty()
             || caller.federated_issuers.iter().any(|allowed| {
@@ -628,21 +642,22 @@ async fn verify_client_assertion(
     )))
 }
 
-fn assertion_aud_matches(claims: &serde_json::Value, token_endpoint: &str) -> bool {
-    let matches_one = |candidate: &str| {
-        candidate.eq_ignore_ascii_case(WORKLOAD_IDENTITY_AUDIENCE)
-            || candidate
-                .trim_end_matches('/')
-                .eq_ignore_ascii_case(token_endpoint.trim_end_matches('/'))
-    };
+fn has_audience(claims: &serde_json::Value, matches: impl Fn(&str) -> bool) -> bool {
     match claims.get("aud") {
-        Some(serde_json::Value::String(s)) => matches_one(s),
-        Some(serde_json::Value::Array(arr)) => arr
+        Some(serde_json::Value::String(aud)) => matches(aud),
+        Some(serde_json::Value::Array(all)) => all
             .iter()
             .filter_map(serde_json::Value::as_str)
-            .any(matches_one),
+            .any(matches),
         _ => false,
     }
+}
+
+fn names_endpoint(aud: &str, token_endpoints: &[String]) -> bool {
+    token_endpoints.iter().any(|endpoint| {
+        aud.trim_end_matches('/')
+            .eq_ignore_ascii_case(endpoint.trim_end_matches('/'))
+    })
 }
 
 fn build_app_claims(
