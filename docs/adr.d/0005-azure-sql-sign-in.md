@@ -1,6 +1,6 @@
 # ADR-0005: Azure SQL Database sign-in
 
-- **Status:** Proposed
+- **Status:** Accepted
 
 ## Context
 
