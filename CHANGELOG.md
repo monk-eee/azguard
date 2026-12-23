@@ -6,15 +6,6 @@ All notable changes to Azguard are documented in this file.
 
 ### Fixed
 
-- **Old sign-in codes and device codes no longer pile up in the database.** Azguard now
-  deletes them one day after they have expired, used or not.
-- **Signing in no longer gets slower with every key rotation.** Azguard loaded all signing
-  keys for each sign-in. Now it loads only the one it signs with.
-
-## [0.3.2] - not released yet
-
-### Fixed
-
 - **An interrupted sign-in can be tried again.** Azguard used up the sign-in code, device
   code or refresh token first and made the new tokens afterwards. If a request stopped in
   between, for example because the client disconnected, the code was gone. With a refresh
@@ -38,6 +29,10 @@ All notable changes to Azguard are documented in this file.
   tokens too, so that it can still end the session if someone uses a stolen one. If
   someone signs in while the test clock is far ahead, sessions that have expired by then
   are deleted, and don't come back when the clock is set back.
+- **Old sign-in codes and device codes no longer pile up either.** Azguard deletes them one
+  day after they have expired, used or not.
+- **Signing in no longer gets slower with every key rotation.** Azguard loaded all signing
+  keys for each sign-in. Now it loads only the one it signs with.
 - **Key rotation no longer holds up sign-ins.** While Azguard made a new signing key,
   every sign-in waited until it was done. In our tests an app's sign-in then took 110 ms
   or more; now it takes about 5 ms. Listing the directory holds up sign-ins less too.
