@@ -43,7 +43,7 @@ fn cli_version_env_doctor_conformance_and_reset_guard() {
         .output()
         .expect("run doctor");
     assert!(doc_out.status.success());
-    assert!(String::from_utf8_lossy(&doc_out.stdout).contains("supported_schema=4"));
+    assert!(String::from_utf8_lossy(&doc_out.stdout).contains("supported_schema=5"));
 
     let conf_json = Command::new(azguard_bin())
         .args(["conformance", "export", "--format", "json"])

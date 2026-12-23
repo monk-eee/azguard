@@ -89,15 +89,17 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
   - `GET /{tenant}/.well-known/openid-configuration` (v1.0 compatibility).
   - `GET /{tenant}/discovery/v2.0/keys` & `GET /{tenant}/discovery/keys` (RS256 JWKS with `kty: "RSA"`, `use: "sig"`, `alg: "RS256"`, `kid`, `x5t`, `n`, `e`, and `{tenantid}` `issuer`).
   - `GET /common/discovery/instance` (MSAL instance discovery metadata for local hosts).
+  - `GET /{tenant}/FederationMetadata/2007-06/FederationMetadata.xml` (WS-Federation signing certificates, read by the Azure SQL engine; [ADR-0005](../adr.d/0005-azure-sql-sign-in.md)).
 - **RS256 Key Lifecycle:**
   - Generates and persists RSA-2048 signing keys (owner-only permissions, symlink/reparse refusal, zero `unsafe`).
   - Supports multiple active verification keys simultaneously for graceful rotation (`POST /admin/keys/rotate` activates a new signing `kid` while keeping previous keys in JWKS until pruned/retired).
 - **Token Issuance (`POST /{tenant}/oauth2/v2.0/token` & v1 `/oauth2/token`):**
   - `grant_type=client_credentials`:
     - `client_secret` (constant-time verification against seeded secrets).
-    - `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` (`private_key_jwt` / certificate & federated workload identity assertions).
+    - `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` (`private_key_jwt`, certificates registered on the app & federated workload identity assertions).
   - Full Entra v2.0 & v1.0 access token claim synthesis: `iss`, `aud` (bare GUID or `api://<guid>` per resource/version), `iat`, `nbf`, `exp` (from `azuniverse-clock`), `tid`, `oid`, `sub`, `azp`, `azpacr`, `appid`, `idtyp` (`"app"` / `"user"`), `ver` (`"2.0"` / `"1.0"`), `roles`, `scp`, `upn`, `name`, `uti`, `rh`.
   - Respects `accessTokenAcceptedVersion` (`1` or `2`) per seeded target API app registration.
+  - Azure SQL Database always gets v1.0 tokens with `aud` = `https://database.windows.net/`, registered or not.
 - **Azure Managed Identity & Workload Identity:**
   - App Service Managed Identity endpoint (`GET /metadata/identity/oauth2/token?api-version=2019-08-01&resource=...` with `X-IDENTITY-HEADER` and optional `client_id` / `mi_res_id` selecting among seeded managed identities), issuing RS256 Entra tokens with that identity's `oid`, `appid`/`azp`, and granted `roles` on the target resource.
   - CLI helper `azguard token mint` and admin endpoint `POST /admin/tokens/mint` (loopback-only) for black-box test runners like Smokey to request typed app/user tokens for any seeded persona or service principal without hardcoding secrets.

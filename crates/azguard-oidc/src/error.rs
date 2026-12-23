@@ -14,6 +14,9 @@ pub enum OidcError {
     /// Persisted or supplied PKCS#8 RSA key material could not be parsed by `ring`.
     #[error("invalid RSA PKCS#8 key material")]
     InvalidPkcs8,
+    /// A client certificate could not be used.
+    #[error("invalid client certificate: {0}")]
+    InvalidCertificate(&'static str),
     /// RSA signing failed.
     #[error("RS256 signing failed")]
     SigningFailed,

@@ -213,7 +213,7 @@ impl RsaSigningKey {
     }
 }
 
-fn parse_pkcs1_rsa_public_key(der: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(crate) fn parse_pkcs1_rsa_public_key(der: &[u8]) -> Option<(&[u8], &[u8])> {
     let (seq, rest) = read_der_tlv(der, 0x30)?;
     if !rest.is_empty() {
         return None;
@@ -235,7 +235,7 @@ fn strip_leading_zero(bytes: &[u8]) -> &[u8] {
     }
 }
 
-fn read_der_tlv(input: &[u8], expected_tag: u8) -> Option<(&[u8], &[u8])> {
+pub(crate) fn read_der_tlv(input: &[u8], expected_tag: u8) -> Option<(&[u8], &[u8])> {
     let (&tag, rest) = input.split_first()?;
     if tag != expected_tag {
         return None;

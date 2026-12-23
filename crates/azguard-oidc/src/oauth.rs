@@ -22,6 +22,33 @@ pub const DEVICE_CODE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:devic
 /// RFC 7523 / Entra On-Behalf-Of (OBO) JWT bearer grant type.
 pub const OBO_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
+/// Azure SQL Database's application ID in every Entra tenant.
+pub const AZURE_SQL_APP_ID: &str = "022907d3-0f1b-48f7-badc-1ba6abab6d66";
+/// Audience Entra puts in access tokens for Azure SQL Database.
+pub const AZURE_SQL_AUDIENCE: &str = "https://database.windows.net/";
+
+/// Whether `resource` names Azure SQL Database. Entra issues v1.0 tokens for it whichever
+/// endpoint the client calls, and the SQL engine refuses v2.0 tokens.
+#[must_use]
+pub fn is_azure_sql(resource: &str) -> bool {
+    resource.eq_ignore_ascii_case(AZURE_SQL_APP_ID)
+        || resource
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(AZURE_SQL_AUDIENCE.trim_end_matches('/'))
+}
+
+/// Entra v1.0 token response (`POST /{tenant}/oauth2/token`), which sends numbers as strings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V1TokenResponse {
+    pub token_type: String,
+    pub expires_in: String,
+    pub ext_expires_in: String,
+    pub expires_on: String,
+    pub not_before: String,
+    pub resource: String,
+    pub access_token: String,
+}
+
 /// Standard Entra OAuth 2.0 token response (`POST /{tenant}/oauth2/v2.0/token`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokenResponse {

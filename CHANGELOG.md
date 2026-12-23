@@ -44,6 +44,20 @@ All notable changes to Azguard are documented in this file.
   `container.network` look like public names, so add them with `--allow-host` for
   sign-in and `--allow-admin-host` for the admin port.
 
+### Added
+
+- **Azure SQL Database sign-in ([ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md)):** Microsoft's Azure SQL Database container can use Azguard as its Entra tenant. See [Use with Azure SQL](README.md#use-with-azure-sql).
+- **Certificate sign-in:** apps can register `certificates` in the seed or through `POST /admin/apps`, and use them instead of a client secret.
+- **WS-Federation metadata** at `/{tenant}/FederationMetadata/2007-06/FederationMetadata.xml`.
+- **Graph lookups by tenant:** `/v1.0/{tenant}/users`, `groups`, `applications` and `servicePrincipals`, with exact `eq` filters and `$select`.
+
+### Changed
+
+- Tokens for `https://database.windows.net` are always v1.0 with that audience, as in Entra.
+- Managed identity tokens follow the registered resource's `access_token_version`. They were always v2.0 before.
+- `/oauth2/token` returns `expires_in` as a string for client credentials, and adds `expires_on`, `not_before` and `resource`, as Entra's v1.0 endpoint does.
+- Graph `$filter` on groups, applications and service principals is applied instead of ignored. An unsupported filter returns 400.
+
 ### Fixed
 
 - On Windows, a refused POST could drop the connection instead of returning its
