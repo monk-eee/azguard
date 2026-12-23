@@ -293,14 +293,10 @@ fn admin_post_json(
     let _ = stream.set_read_timeout(Some(ADMIN_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(ADMIN_IO_TIMEOUT));
 
-    let mut req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {admin_addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {admin_addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         payload.len()
     );
-    if body.is_some() {
-        req.push_str("Content-Type: application/json\r\n");
-    }
-    req.push_str("\r\n");
     stream
         .write_all(req.as_bytes())
         .into_app_err("failed to send admin request headers")?;

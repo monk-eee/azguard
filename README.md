@@ -161,7 +161,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Inside FS
 | Port | Role |
 | --- | --- |
 | `10050` | Entra OIDC / OAuth 2.0 / Managed Identity HTTP or HTTPS listener |
-| `10051` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/admin/keys/rotate`, `/admin/tokens/mint`) |
+| `10051` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/admin/keys/rotate`, `/admin/tokens/mint`). POSTs that change state need `Content-Type: application/json` |
 
 ## Workspace crates
 

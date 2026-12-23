@@ -316,8 +316,14 @@ fn key_rotation_managed_identity_and_admin_mint() {
         let mint1: AdminMintResponse = serde_json::from_str(&body1).expect("mint1");
 
         // 2. Rotate RSA signing key live
-        let (status, rot_body) =
-            http_request(srv.admin_addr, "POST", "/admin/keys/rotate", &[], b"").await;
+        let (status, rot_body) = http_request(
+            srv.admin_addr,
+            "POST",
+            "/admin/keys/rotate",
+            &[("Content-Type", "application/json")],
+            b"",
+        )
+        .await;
         assert_eq!(status, 200, "rot={rot_body}");
         let rot: serde_json::Value = serde_json::from_str(&rot_body).expect("rot json");
         assert_eq!(rot["active_verification_keys"], 2);

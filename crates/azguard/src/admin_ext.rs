@@ -10,8 +10,9 @@ use crate::store::GuardStore;
 use crate::store_enterprise::RevocationSubject;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::routing::{get, post};
 use azguard_oidc::claims::{
     EntraClaims, IdentityType, MAX_JWT_BYTES, TokenVersion, mint_rs256_jwt,
@@ -90,6 +91,7 @@ pub struct AdminMintResponse {
 /// Builds Azguard's admin extension router (`/admin/keys/*`, `/admin/tokens/*`,
 /// `/admin/directory`, `/admin/tenants|apps|users|assignments`, `/admin/device/*`, `/clock/*`).
 pub fn admin_ext_router(state: AdminExtState) -> Router {
+    let allow_writes = state.allow_token_mint;
     let dir_router = admin_directory_router(state.clone());
     let mut router = Router::new()
         .route("/admin/keys/rotate", post(rotate_key))
@@ -106,7 +108,50 @@ pub fn admin_ext_router(state: AdminExtState) -> Router {
             .route("/clock/freeze", post(clock_freeze))
             .route("/clock/resume", post(clock_resume));
     }
-    router.with_state(state).merge(dir_router)
+    guard_writes(router.with_state(state).merge(dir_router), allow_writes)
+}
+
+/// Refuses requests that change state unless `allowed`, and POSTs that don't
+/// declare JSON. Browsers can't send that type to another site without asking
+/// first. Unknown paths still answer 404.
+pub(crate) fn guard_writes(router: Router, allowed: bool) -> Router {
+    router.route_layer(middleware::from_fn_with_state(allowed, check_write))
+}
+
+async fn check_write(State(allowed): State<bool>, request: Request, next: Next) -> Response<Body> {
+    let method = request.method();
+    // Verifying a token is a POST only because of its size.
+    if matches!(*method, Method::GET | Method::HEAD)
+        || request.uri().path() == "/admin/tokens/verify"
+    {
+        return next.run(request).await;
+    }
+    if !allowed {
+        return json_response(
+            StatusCode::FORBIDDEN,
+            &json!({
+                "error": "forbidden",
+                "error_description": "admin changes are disabled on non-loopback binds; \
+                    start Azguard with --allow-remote-admin-mint to allow them"
+            }),
+        );
+    }
+    let is_json = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(CONTENT_TYPE_JSON));
+    if *method == Method::POST && !is_json {
+        return json_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            &json!({
+                "error": "unsupported_media_type",
+                "error_description": "send Content-Type: application/json, even with an empty body"
+            }),
+        );
+    }
+    next.run(request).await
 }
 
 #[derive(Deserialize)]
@@ -518,16 +563,6 @@ async fn admin_mint_token(
     headers: HeaderMap,
     body: Body,
 ) -> Response<Body> {
-    if !state.allow_token_mint {
-        return json_response(
-            StatusCode::FORBIDDEN,
-            &json!({
-                "error": "forbidden",
-                "error_description": "admin token minting is disabled on non-loopback binds"
-            }),
-        );
-    }
-
     let Ok(bytes) = to_bytes(body, MAX_ADMIN_BODY_BYTES).await else {
         return json_response(
             StatusCode::PAYLOAD_TOO_LARGE,
