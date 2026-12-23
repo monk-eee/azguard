@@ -4,6 +4,48 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+**Keys, the database and token files are now private to you.** You are affected only if
+other people have an account on the same computer; on Windows, only if the data folder is
+outside your own user folder, for example on `D:`.
+
+- On Windows, those people could read and change everything in such a folder, including
+  the private key of the local certificate authority.
+- On Linux and macOS, they could read the database, with its signing keys and client
+  secrets, but not change it.
+
+The next start tightens existing files, the database's `-wal` and `-shm` files included.
+If it can't, a warning names the file and the reason. Token files written with
+`azguard token federated --out` are private from now on too. An older one is replaced by
+the next run of that command.
+
+**To protect a data folder now, before you update,** stop Azguard and run one of these.
+Afterwards only you, administrators and the system can open the folder, so don't use it
+if another user or a container with another user ID needs it.
+
+- Linux and macOS: `chmod 700 <data folder>`
+- Windows, PowerShell:
+
+  ```powershell
+  icacls "D:\data" /inheritance:r /grant:r "$env:USERDOMAIN\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+  ```
+
+**If someone you don't trust could already have read the files,** replace what was in
+them:
+
+- Certificate authority: stop Azguard, delete `local-ca.pem` in the data folder and
+  start it again. Remove the old certificate wherever you trusted it, and trust the new
+  one. The old one must go: its key can still sign certificates.
+- Signing key: `azguard keys rotate` makes a new one, but the old one stays valid for
+  checking tokens. So also delete it: `GET /admin/keys` on the admin port lists the keys,
+  and `DELETE /admin/keys/<kid>` removes one. Tokens signed with it stop working. Or start
+  over with `azguard reset --yes`, which deletes the whole database.
+- Client secrets: set new ones, and change them wherever they are real.
+
+**If another user or container reads the database directly on Linux or macOS**, run it as
+the same user from now on. Public certificates stay readable.
+
 ### Fixed
 
 - **An interrupted sign-in can be tried again.** Azguard used up the sign-in code, device

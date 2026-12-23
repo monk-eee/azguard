@@ -2,6 +2,7 @@
 
 use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
+use azuniverse_runtime::{create_private_in, keep_private_or_warn};
 use ohno::{AppError, IntoAppError as _};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -9,7 +10,6 @@ use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
-use tempfile::NamedTempFile;
 
 const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ADMIN_RESPONSE_BYTES: usize = 256 * 1024;
@@ -89,7 +89,8 @@ pub fn run_token_mint(admin_addr: SocketAddr, opts: &TokenMintOptions) -> Result
 }
 
 /// Mints a signed RS256 OIDC federated assertion via `POST /admin/tokens/mint` and prints it or
-/// writes it atomically to `--out` for `AZURE_FEDERATED_TOKEN_FILE`.
+/// writes it atomically to `--out` for `AZURE_FEDERATED_TOKEN_FILE`. Only the current user can
+/// open that file.
 ///
 /// # Errors
 ///
@@ -266,7 +267,7 @@ fn write_atomic_file(dest: &Path, content: &[u8]) -> Result<(), AppError> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .into_app_err("failed to create parent directory for federated token")?;
-    let mut tmp = NamedTempFile::new_in(parent)
+    let mut tmp = create_private_in(parent)
         .into_app_err("failed to create temporary file for atomic token write")?;
     tmp.write_all(content)
         .into_app_err("failed to write temporary federated token")?;
@@ -275,6 +276,7 @@ fn write_atomic_file(dest: &Path, content: &[u8]) -> Result<(), AppError> {
         .into_app_err("failed to flush temporary federated token")?;
     tmp.persist(dest)
         .map_err(|e| ohno::app_err!("failed to persist {}: {}", dest.display(), e.error))?;
+    keep_private_or_warn(dest);
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +17,54 @@ fn azguard_bin() -> &'static str {
 fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
     listener.local_addr().expect("local_addr").port()
+}
+
+/// Gives `path` the permissions of something new on a second drive, or of umask 022.
+#[cfg(windows)]
+fn open_up(path: &Path) {
+    let inherit = if path.is_dir() { "(OI)(CI)" } else { "" };
+    let status = Command::new("icacls")
+        .arg(path)
+        .arg("/grant")
+        .arg(format!("*S-1-5-32-545:{inherit}RX"))
+        .stdout(Stdio::null())
+        .status();
+    assert!(status.expect("icacls").success());
+}
+
+#[cfg(unix)]
+fn open_up(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = if path.is_dir() { 0o755 } else { 0o644 };
+    let mode = std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(path, mode).expect("open up");
+}
+
+/// Whether all local users can open `file`; `icacls` saves them as `BU`.
+#[cfg(windows)]
+fn open_to_others(file: &Path) -> bool {
+    let folder = tempfile::tempdir().expect("tempdir");
+    let saved = folder.path().join("saved");
+    let status = Command::new("icacls")
+        .args([file.as_os_str(), "/save".as_ref(), saved.as_os_str()])
+        .stdout(Stdio::null())
+        .status();
+    assert!(status.expect("icacls").success());
+    let text = std::fs::read(saved).expect("saved permissions");
+    let text: String = text
+        .into_iter()
+        .filter(|b| *b != 0)
+        .map(char::from)
+        .collect();
+    assert!(text.contains("D:"), "{text}");
+    text.contains(";;;BU)")
+}
+
+#[cfg(unix)]
+fn open_to_others(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let metadata = std::fs::metadata(file).expect("metadata");
+    metadata.permissions().mode() & 0o077 != 0
 }
 
 #[test]
@@ -242,7 +291,13 @@ fn cli_token_keys_and_ca_subcommands() {
         None
     };
 
-    let fed_path = tmp.path().join("federated.jwt");
+    let shared = tmp.path().join("shared");
+    std::fs::create_dir(&shared).expect("shared folder");
+    open_up(&shared);
+    let fed_path = shared.join("federated.jwt");
+    std::fs::write(&fed_path, "an older token").expect("older token");
+    open_up(&fed_path);
+    assert!(open_to_others(&fed_path));
     let fed_out = if ready {
         Some(
             Command::new(azguard_bin())
@@ -344,6 +399,11 @@ fn cli_token_keys_and_ca_subcommands() {
     assert!(fed_out.status.success());
     let fed_jwt = std::fs::read_to_string(&fed_path).expect("read fed jwt");
     assert_eq!(fed_jwt.trim().split('.').count(), 3);
+    assert!(!open_to_others(&fed_path), "others can read the token");
+    assert!(
+        !open_to_others(&tmp.path().join("azguard.db")),
+        "others can read the database"
+    );
 
     let rot_out = rot_out.expect("rot_out");
     assert!(rot_out.status.success());
