@@ -233,7 +233,8 @@ struct ServeCmd {
     /// Enable the opt-in minimal Microsoft Graph shim (`/v1.0/me`, `/v1.0/users/{id}/memberOf`).
     #[arg(long)]
     graph_shim: bool,
-    /// Explicitly allow `/admin/tokens/mint` when binding a non-loopback address (e.g., isolated containers).
+    /// Allow admin changes, including `/admin/tokens/mint`, when binding a non-loopback address
+    /// (e.g., isolated containers).
     #[arg(long)]
     allow_remote_admin_mint: bool,
     /// Gracefully stop when standard input closes (used by `azuniverse up --with azguard`).

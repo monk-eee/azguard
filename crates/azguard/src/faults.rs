@@ -15,13 +15,15 @@ const CONTENT_TYPE_JSON: &str = "application/json";
 
 /// Builds the `/faults` and `/faults/{id}` admin routes mounted via `Admin::with_routes`.
 pub fn faults_admin_router(faults: Arc<Faults>) -> Router {
-    Router::new()
+    let router = Router::new()
         .route(
             "/faults",
             get(list_faults).post(add_fault).delete(clear_faults),
         )
         .route("/faults/{id}", delete(remove_fault))
-        .with_state(faults)
+        .with_state(faults);
+    // Startup refuses fault injection on a non-loopback bind.
+    crate::admin_ext::guard_writes(router, true)
 }
 
 /// Evaluates HTTP fault rules, applying any configured delay and returning an error response

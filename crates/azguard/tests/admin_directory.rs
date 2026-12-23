@@ -395,7 +395,14 @@ fn admin_directory_crud_key_lifecycle_verify_and_aliases() {
         assert_eq!(tamp["signature_valid"], false);
 
         // Rotate key -> delete retired key -> T1 is now rejected!
-        let (status, _, _) = http_raw(srv.admin_addr, "POST", "/admin/keys/rotate", &[], b"").await;
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/keys/rotate",
+            &[("Content-Type", "application/json")],
+            b"",
+        )
+        .await;
         assert_eq!(status, 200);
         let (status, _, del_body) = http_raw(
             srv.admin_addr,

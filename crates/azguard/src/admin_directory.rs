@@ -5,7 +5,7 @@
 //! - Application read/create views use [`AdminAppView`], which NEVER exposes `client_secret`
 //!   and surfaces only `has_client_secret: bool`.
 //! - `DELETE /admin/keys/{kid}` refuses deleting the active signing key (`409 Conflict`).
-//! - Mutating endpoints respect `AdminExtState::allow_token_mint` (loopback-only unless opted in).
+//! - `admin_ext::guard_writes` decides who may call the mutating endpoints.
 
 use crate::admin_ext::{AdminExtState, MAX_ADMIN_BODY_BYTES, json_response};
 use crate::store::{
@@ -86,19 +86,6 @@ pub fn admin_directory_router(state: AdminExtState) -> Router {
         .with_state(state)
 }
 
-fn require_mutation_allowed(state: &AdminExtState) -> Option<Response<Body>> {
-    if state.allow_token_mint {
-        return None;
-    }
-    Some(json_response(
-        StatusCode::FORBIDDEN,
-        &json!({
-            "error": "forbidden",
-            "error_description": "admin directory/key mutations are disabled on non-loopback binds"
-        }),
-    ))
-}
-
 async fn list_keys(State(state): State<AdminExtState>) -> Response<Body> {
     match state.store.list_key_summaries().await {
         Ok(keys) => json_response(StatusCode::OK, &json!({ "keys": keys })),
@@ -110,9 +97,6 @@ async fn list_keys(State(state): State<AdminExtState>) -> Response<Body> {
 }
 
 async fn delete_key(State(state): State<AdminExtState>, Path(kid): Path<String>) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     match state.store.delete_key(&kid).await {
         Ok(DeleteKeyOutcome::Deleted) => {
             json_response(StatusCode::OK, &json!({ "deleted": true, "kid": kid }))
@@ -203,9 +187,6 @@ struct CreateTenantRequest {
 }
 
 async fn create_tenant(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     let req: CreateTenantRequest = match read_json_body(body).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -317,9 +298,6 @@ struct CreateAppRequest {
 }
 
 async fn create_app(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     let req: CreateAppRequest = match read_json_body(body).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -410,9 +388,6 @@ async fn delete_app(
     Path(client_id): Path<String>,
     Query(query): Query<TenantFilterQuery>,
 ) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     let tenant_id = match query.tenant.as_deref().filter(|t| !t.trim().is_empty()) {
         Some(sel) => match state.store.resolve_tenant(sel).await {
             Ok(Some(t)) => Some(t.tenant_id),
@@ -493,9 +468,6 @@ struct CreateUserRequest {
 }
 
 async fn create_user(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     let req: CreateUserRequest = match read_json_body(body).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -547,9 +519,6 @@ async fn delete_user(
     Path(oid): Path<String>,
     Query(query): Query<TenantFilterQuery>,
 ) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     let tenant_id = match query.tenant.as_deref().filter(|t| !t.trim().is_empty()) {
         Some(sel) => match state.store.resolve_tenant(sel).await {
             Ok(Some(t)) => Some(t.tenant_id),
@@ -627,9 +596,6 @@ struct CreateAssignmentRequest {
 }
 
 async fn create_assignment(State(state): State<AdminExtState>, body: Body) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     let req: CreateAssignmentRequest = match read_json_body(body).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -715,9 +681,6 @@ async fn delete_assignment(
     State(state): State<AdminExtState>,
     Query(query): Query<DeleteAssignmentQuery>,
 ) -> Response<Body> {
-    if let Some(resp) = require_mutation_allowed(&state) {
-        return resp;
-    }
     let Some(resource) = query
         .resource
         .as_deref()

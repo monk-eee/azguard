@@ -204,6 +204,11 @@ fn fault_injection_overrides_jwks_and_clears_cleanly() {
             "retry_after_secs": 7
         }))
         .expect("rule json");
+        let text = [("Content-Type", "text/plain")];
+        let (status, _, _) = http_raw(srv.admin_addr, "POST", "/faults", &text, &rule).await;
+        assert_eq!(status, 415);
+        let (_, _, rules) = http_raw(srv.admin_addr, "GET", "/faults", &[], b"").await;
+        assert_eq!(rules, r#"{"rules":[]}"#);
         let (status, _, body) = http_raw(
             srv.admin_addr,
             "POST",

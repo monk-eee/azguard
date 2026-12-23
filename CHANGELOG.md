@@ -4,6 +4,20 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- **Admin changes need the same opt-in as minting.** Key rotation, token
+  revocation and device code approval or denial now return 403 on a
+  non-loopback bind unless you pass `--allow-remote-admin-mint`. Before, only
+  minting and directory changes did. The container image passes the flag, so
+  its default command isn't affected.
+- **Admin POSTs that change something must send `Content-Type: application/json`,**
+  even with an empty body. Other requests get 415. This covers `/admin/*`,
+  `/clock/*` and `/faults`, but not `/admin/tokens/verify`. Add
+  `-H "Content-Type: application/json"` to scripts that call, for example,
+  `POST /admin/keys/rotate` without a body. `azguard keys rotate` sends it from
+  this version, so use a CLI at least as new as the server.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
