@@ -1,22 +1,84 @@
 //! Client assertions: proof that a confidential client holds a private key, sent instead of a
 //! client secret (`client_assertion_type=...:jwt-bearer`).
 
-use crate::http::{HttpState, now_iso, now_secs};
-use crate::store::ApplicationRecord;
+use crate::http::{HttpState, internal_error, json_response, now_iso, now_secs};
+use crate::store::{ApplicationRecord, TenantRecord};
+use axum::body::Body;
+use axum::http::{Response, StatusCode};
 use azguard_oidc::certificate::verify_certificate_assertion;
 use azguard_oidc::claims::verify_rs256_raw;
-use azguard_oidc::oauth::{OAuthErrorBody, WORKLOAD_IDENTITY_AUDIENCE};
+use azguard_oidc::oauth::{
+    JWT_BEARER_CLIENT_ASSERTION_TYPE, OAuthErrorBody, WORKLOAD_IDENTITY_AUDIENCE,
+};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// Clock difference allowed for assertions signed with an app's own certificate, as in Entra.
 const CLOCK_SKEW_SECS: i64 = 300;
+
+/// Finds the client that the request's `client_assertion` proves, or returns the refusal.
+pub(crate) async fn prove_client(
+    state: &HttpState,
+    tenant: &TenantRecord,
+    client_id: Option<&str>,
+    form: &HashMap<String, String>,
+    token_endpoints: &[String],
+) -> Result<ApplicationRecord, Response<Body>> {
+    let now = || now_iso(state.clock.as_ref());
+    let Some(client_id) = client_id else {
+        return Err(json_response(
+            StatusCode::BAD_REQUEST,
+            &OAuthErrorBody::missing_parameter("client_id", now()),
+        ));
+    };
+    let client = state
+        .store
+        .find_application(&tenant.tenant_id, client_id)
+        .await
+        .map_err(|_| internal_error())?
+        .ok_or_else(|| {
+            json_response(
+                StatusCode::UNAUTHORIZED,
+                &OAuthErrorBody::invalid_client(
+                    &format!("Application '{client_id}' was not found."),
+                    now(),
+                ),
+            )
+        })?;
+    check_client_assertion(state, &client, form, token_endpoints)
+        .await
+        .map_err(|refusal| json_response(StatusCode::UNAUTHORIZED, refusal.as_ref()))?;
+    Ok(client)
+}
+
+/// Checks the `client_assertion` in `form` for `caller`. Returns `false` if there is none.
+pub(crate) async fn check_client_assertion(
+    state: &HttpState,
+    caller: &ApplicationRecord,
+    form: &HashMap<String, String>,
+    token_endpoints: &[String],
+) -> Result<bool, Box<OAuthErrorBody>> {
+    let Some(assertion) = form.get("client_assertion").filter(|a| !a.is_empty()) else {
+        return Ok(false);
+    };
+    if form.get("client_assertion_type").map(String::as_str)
+        != Some(JWT_BEARER_CLIENT_ASSERTION_TYPE)
+    {
+        return Err(Box::new(OAuthErrorBody::invalid_client_assertion(
+            "Invalid client_assertion_type.",
+            now_iso(state.clock.as_ref()),
+        )));
+    }
+    verify_client_assertion(state, caller, assertion, token_endpoints).await?;
+    Ok(true)
+}
 
 /// Accepts an assertion signed by one of the app's registered certificates, by Azguard's own
 /// key (`private_key_jwt`), or by a federated workload identity.
 ///
 /// `token_endpoints` are the URLs the assertion's audience may name for this request. Only a
 /// federated workload identity may name `api://AzureADTokenExchange` instead.
-pub(crate) async fn verify_client_assertion(
+async fn verify_client_assertion(
     state: &HttpState,
     caller: &ApplicationRecord,
     assertion: &str,

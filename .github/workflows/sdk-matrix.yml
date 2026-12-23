@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'tests/sdk-matrix/**'
+      - 'tests/msal-certificate/**'
       - '.github/workflows/sdk-matrix.yml'
       - 'crates/azguard/**'
       - 'crates/azguard-oidc/**'
@@ -11,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'tests/sdk-matrix/**'
+      - 'tests/msal-certificate/**'
       - '.github/workflows/sdk-matrix.yml'
       - 'crates/azguard/**'
       - 'crates/azguard-oidc/**'
@@ -95,3 +97,32 @@ jobs:
         run: python tests/sdk-matrix/run_matrix.py --sdk "$SDK" --work-dir "$RUNNER_TEMP/sdk-work" --venv "$RUNNER_TEMP/sdk-venv" --prepare-only
       - name: Run ${{ matrix.sdk }} DefaultAzureCredential RS256 probe
         run: python tests/sdk-matrix/run_matrix.py --azguard "$RUNNER_TEMP/azguard-bin/azguard" --sdk "$SDK" --work-dir "$RUNNER_TEMP/sdk-work" --venv "$RUNNER_TEMP/sdk-venv"
+
+  certificate:
+    name: MSAL certificate sign-in (${{ matrix.sdk }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [dotnet, python]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: azguard-linux-debug
+          path: ${{ runner.temp }}/azguard-bin
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - if: matrix.sdk == 'dotnet'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '8.0.x'
+      - name: Sign in, renew and call on behalf of a user
+        run: |
+          chmod +x "$RUNNER_TEMP/azguard-bin/azguard"
+          python tests/msal-certificate/run.py --azguard "$RUNNER_TEMP/azguard-bin/azguard" --sdk ${{ matrix.sdk }}

@@ -393,12 +393,14 @@ pub async fn handle_refresh_token_grant(
     .await
 }
 
-/// Handles `grant_type=urn:ietf:params:oauth:grant-type:device_code`.
+/// Handles `grant_type=urn:ietf:params:oauth:grant-type:device_code`. A client that proved who
+/// it is, `proven_client`, can only use its own codes.
 pub async fn handle_device_code_grant(
     state: &HttpState,
     tenant: &TenantRecord,
     headers: &HeaderMap,
     form: &HashMap<String, String>,
+    proven_client: Option<&str>,
 ) -> Response<Body> {
     let Some(device_code) = form
         .get("device_code")
@@ -445,6 +447,15 @@ pub async fn handle_device_code_grant(
                     StatusCode::BAD_REQUEST,
                     &OAuthErrorBody::invalid_grant(
                         "Device code belongs to another tenant.",
+                        now_iso(state.clock.as_ref()),
+                    ),
+                );
+            }
+            if proven_client.is_some_and(|proven| !proven.eq_ignore_ascii_case(&client_id)) {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &OAuthErrorBody::invalid_grant(
+                        "Device code does not match client_id.",
                         now_iso(state.clock.as_ref()),
                     ),
                 );

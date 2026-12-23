@@ -227,6 +227,13 @@ impl Lab {
             .await
     }
 
+    async fn mint_assertion(&self, audience: &str, sub: &str, issuer: &str) -> String {
+        let token = self
+            .mint(json!({ "audience": audience, "sub": sub, "issuer": issuer }))
+            .await;
+        token["access_token"].as_str().expect("token").to_owned()
+    }
+
     /// The assertion a real engine sends: string timestamps, and `x5t` as the only key hint.
     fn engine_claims(&self) -> Value {
         json!({
@@ -754,66 +761,188 @@ fn minted_azure_sql_tokens_default_to_what_the_engine_accepts() {
     });
 }
 
-#[test]
-fn only_client_credentials_takes_a_client_assertion() {
-    run(|lab| async move {
-        let store = &lab.store;
-        let redirect = "http://127.0.0.1:3000/callback";
-        let code = store
-            .create_auth_code(NewAuthCode {
-                tenant_id: TID.to_owned(),
-                client_id: WRITER.to_owned(),
-                user_oid: DBA_OID.to_owned(),
-                redirect_uri: redirect.to_owned(),
-                scope: "access".to_owned(),
-                nonce: None,
-                code_challenge: None,
-                code_challenge_method: None,
-            })
-            .await
-            .expect("code");
-        let refresh = store
-            .create_refresh_token(TID, WRITER, DBA_OID, "access", 3600)
-            .await
-            .expect("refresh token");
-        let device = store
-            .create_device_code(TID, WRITER, "access")
-            .await
-            .expect("device code");
-        store
-            .resolve_device_code(&device.user_code, Some(DBA_OID))
-            .await
-            .expect("approve");
-        let user = lab
-            .mint(json!({ "audience": WRITER, "oid": DBA_OID, "upn": "o'dba@contoso.local" }))
-            .await;
-        let user = user["access_token"].as_str().expect("token");
+/// A request for each grant that acts for a person, as `client` would send it, without
+/// anything that proves who the client is.
+async fn grants_for(lab: &Lab, client: &str) -> [String; 4] {
+    let redirect = "http://127.0.0.1:3000/callback";
+    let code = lab
+        .store
+        .create_auth_code(NewAuthCode {
+            tenant_id: TID.to_owned(),
+            client_id: client.to_owned(),
+            user_oid: DBA_OID.to_owned(),
+            redirect_uri: redirect.to_owned(),
+            scope: "access".to_owned(),
+            nonce: None,
+            code_challenge: None,
+            code_challenge_method: None,
+        })
+        .await
+        .expect("code");
+    let refresh = lab
+        .store
+        .create_refresh_token(TID, client, DBA_OID, "access", 3600)
+        .await
+        .expect("refresh token");
+    let device = lab
+        .store
+        .create_device_code(TID, client, "access")
+        .await
+        .expect("device code");
+    lab.store
+        .resolve_device_code(&device.user_code, Some(DBA_OID))
+        .await
+        .expect("approve");
+    let user = lab
+        .mint(json!({ "audience": client, "oid": DBA_OID, "upn": "o'dba@contoso.local" }))
+        .await;
+    let user = user["access_token"].as_str().expect("token");
+    [
+        format!("authorization_code&code={code}&redirect_uri={redirect}"),
+        format!("refresh_token&refresh_token={refresh}"),
+        format!(
+            "{DEVICE_CODE_GRANT_TYPE}&device_code={}",
+            device.device_code
+        ),
+        format!(
+            "{OBO_GRANT_TYPE}&requested_token_use=on_behalf_of&scope=api://orders/read\
+             &assertion={user}"
+        ),
+    ]
+    .map(|grant| format!("client_id={client}&grant_type={grant}"))
+}
 
+fn asserted(form: &str, assertion: &str) -> String {
+    format!(
+        "{form}&client_assertion_type={JWT_BEARER_CLIENT_ASSERTION_TYPE}\
+         &client_assertion={assertion}"
+    )
+}
+
+#[test]
+fn a_certificate_signs_an_app_in_on_every_grant_and_a_bad_assertion_spends_nothing() {
+    run(|lab| async move {
         let path = format!("/{TID}/oauth2/v2.0/token");
-        for grant in [
-            format!("authorization_code&code={code}&redirect_uri={redirect}"),
-            format!("refresh_token&refresh_token={refresh}"),
-            format!(
-                "{DEVICE_CODE_GRANT_TYPE}&device_code={}",
-                device.device_code
+        let header = json!({ "alg": "RS256", "typ": "JWT", "x5t": lab.engine_key.x5t() });
+        let mut good = lab.engine_claims();
+        good["aud"] = json!(format!("http://{}{path}", lab.addr));
+        let sign = |claims: &Value| sign_rs256(&lab.engine_key, &header, claims);
+        let with = |name: &str, value: Value| {
+            let mut claims = good.clone();
+            claims[name] = value;
+            sign(&claims)
+        };
+        let stranger = RsaSigningKey::generate().expect("stranger");
+        let refused = [
+            "not-a-jwt".to_owned(),
+            with(
+                "aud",
+                json!("https://login.example/other/oauth2/v2.0/token"),
             ),
-            format!(
-                "{OBO_GRANT_TYPE}&requested_token_use=on_behalf_of&scope=api://orders/read\
-                 &assertion={user}"
-            ),
-        ] {
-            let form =
-                format!("client_id={WRITER}&client_secret=writer-test-secret&grant_type={grant}");
-            let signed = format!(
-                "{form}&client_assertion_type={JWT_BEARER_CLIENT_ASSERTION_TYPE}\
-                 &client_assertion=not-a-jwt"
+            with("aud", json!("api://AzureADTokenExchange")),
+            with("iss", json!(WRITER)),
+            with("sub", json!(WRITER)),
+            with("exp", json!(NOW - 301)),
+            sign_rs256(&stranger, &header, &good),
+            // The app's own access token isn't an assertion.
+            lab.directory_token().await,
+        ];
+
+        for form in grants_for(&lab, SQL_ENGINE).await {
+            for assertion in &refused {
+                let form = asserted(&form, assertion);
+                let (status, reply) = lab.send("POST", &path, &[FORM], &form).await;
+                assert_eq!(status, 401, "{form}: {reply}");
+                assert!(reply.contains("AADSTS700027"), "{reply}");
+            }
+            let wrong_type = format!(
+                "{form}&client_assertion_type=other&client_assertion={}",
+                sign(&good)
             );
-            let (status, reply) = lab.send("POST", &path, &[FORM], &signed).await;
-            assert_eq!(status, 401, "{grant}: {reply}");
-            assert!(reply.contains("AADSTS700027"), "{reply}");
-            assert!(reply.contains("grant_type=client_credentials"), "{reply}");
-            // The refusal didn't spend the code or token.
+            assert_eq!(lab.send("POST", &path, &[FORM], &wrong_type).await.0, 401);
+
+            let form = asserted(&form, &sign(&good));
+            let reply = lab.json("POST", &path, &[FORM], &form).await;
+            let claims = lab.claims(&reply).await;
+            assert_eq!(claims.oid, DBA_OID);
+            assert_eq!(claims.azp.as_deref(), Some(SQL_ENGINE));
+        }
+    });
+}
+
+#[test]
+fn apps_without_a_secret_or_an_assertion_are_treated_as_before() {
+    run(|lab| async move {
+        let path = format!("/{TID}/oauth2/v2.0/token");
+        let [code, refresh, device, on_behalf_of] = grants_for(&lab, WRITER).await;
+        for form in [code, refresh, device] {
             lab.json("POST", &path, &[FORM], &form).await;
+        }
+        let (status, reply) = lab.send("POST", &path, &[FORM], &on_behalf_of).await;
+        assert_eq!(status, 400, "{reply}");
+        assert!(reply.contains("client_secret"), "{reply}");
+        let form = format!("{on_behalf_of}&client_secret=writer-test-secret");
+        lab.json("POST", &path, &[FORM], &form).await;
+    });
+}
+
+#[test]
+fn workload_identity_and_azguards_own_key_work_on_every_grant() {
+    const WORKLOAD: &str = "5a1e0000-0000-4000-8000-0000000000c1";
+    const SUBJECT: &str = "system:serviceaccount:prod:orders";
+    const ISSUER: &str = "https://oidc.aks.local/cluster-1";
+    run(|lab| async move {
+        let app = format!(
+            "[[apps]]\ntenant = \"contoso-local\"\nclient_id = \"{WORKLOAD}\"\n\
+             display_name = \"workload\"\nfederated_subjects = [\"{SUBJECT}\"]\n\
+             federated_issuers = [\"{ISSUER}\"]\n"
+        );
+        apply_seed_str(&lab.store, &app).await.expect("seed");
+        let path = format!("/{TID}/oauth2/v2.0/token");
+        let exchange = "api://AzureADTokenExchange";
+        let own = format!("http://{}{path}", lab.addr);
+        let good = [
+            lab.mint_assertion(exchange, SUBJECT, ISSUER).await,
+            lab.mint_assertion(&own, WORKLOAD, WORKLOAD).await,
+        ];
+        let refused = [
+            lab.mint_assertion(exchange, "system:serviceaccount:prod:other", ISSUER)
+                .await,
+            lab.mint_assertion(exchange, SUBJECT, "https://oidc.aks.local/cluster-2")
+                .await,
+            lab.mint_assertion("api://orders", SUBJECT, ISSUER).await,
+            lab.mint_assertion(exchange, WORKLOAD, WORKLOAD).await,
+        ];
+        for assertion in &good {
+            for form in grants_for(&lab, WORKLOAD).await {
+                for bad in &refused {
+                    let form = asserted(&form, bad);
+                    assert_eq!(lab.send("POST", &path, &[FORM], &form).await.0, 401);
+                }
+                let form = asserted(&form, assertion);
+                let reply = lab.json("POST", &path, &[FORM], &form).await;
+                assert_eq!(lab.claims(&reply).await.azp.as_deref(), Some(WORKLOAD));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_proven_app_cannot_use_another_apps_codes_and_tokens() {
+    run(|lab| async move {
+        let path = format!("/{TID}/oauth2/v2.0/token");
+        let header = json!({ "alg": "RS256", "typ": "JWT", "x5t": lab.engine_key.x5t() });
+        let mut claims = lab.engine_claims();
+        claims["aud"] = json!(format!("http://{}{path}", lab.addr));
+        let assertion = sign_rs256(&lab.engine_key, &header, &claims);
+        for form in grants_for(&lab, WRITER).await {
+            let form = asserted(&form, &assertion);
+            // The engine's assertion doesn't prove the writer.
+            assert_eq!(lab.send("POST", &path, &[FORM], &form).await.0, 401);
+            let form = form.replacen(WRITER, SQL_ENGINE, 1);
+            let (status, reply) = lab.send("POST", &path, &[FORM], &form).await;
+            assert_eq!(status, 400, "{form}: {reply}");
+            assert!(reply.contains("invalid_grant"), "{reply}");
         }
     });
 }
