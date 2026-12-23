@@ -475,7 +475,7 @@ fn push_der_integer(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(trimmed);
 }
 
-fn wrap_der(tag: u8, content: &[u8]) -> Vec<u8> {
+pub(crate) fn wrap_der(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(content.len() + 5);
     out.push(tag);
     push_der_len(&mut out, content.len());

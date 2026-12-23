@@ -53,6 +53,12 @@ identifier_uris = ["api://99999999-9999-4999-8999-999999999999"]
 app_roles = ["Downstream.Read"]
 scopes = ["data.read"]
 
+[[apps]]
+tenant = "contoso-local"
+client_id = "00000003-0000-0000-c000-000000000000"
+display_name = "Microsoft Graph"
+identifier_uris = ["https://graph.microsoft.com"]
+
 [[users]]
 tenant = "contoso-local"
 oid = "33333333-3333-4333-8333-333333333333"
@@ -158,12 +164,14 @@ async fn http_raw(
     (status, head.to_owned(), resp_body.to_owned())
 }
 
-async fn acquire_middle_tier_user_token(http_addr: SocketAddr) -> TokenResponse {
+const MIDDLE_TIER_SCOPE: &str = "api://4b747966-149a-46f6-9002-10d31530f106/access_as_user";
+const GRAPH_SCOPE: &str = "https://graph.microsoft.com/User.Read";
+
+async fn acquire_user_token(http_addr: SocketAddr, api_scope: &str) -> TokenResponse {
     let tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
     let spa_id = "55555555-5555-4555-8555-555555555555";
-    let mid_id = "4b747966-149a-46f6-9002-10d31530f106";
     let auth_path = format!(
-        "/{tid}/oauth2/v2.0/authorize?client_id={spa_id}&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fcallback&scope=openid+offline_access+api%3A%2F%2F{mid_id}%2Faccess_as_user&prompt=none&login_hint=alice%40contoso.local"
+        "/{tid}/oauth2/v2.0/authorize?client_id={spa_id}&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fcallback&scope=openid+offline_access+{api_scope}&prompt=none&login_hint=alice%40contoso.local"
     );
     let (status, head, _) = http_raw(http_addr, "GET", &auth_path, &[], b"").await;
     assert_eq!(status, 302);
@@ -205,7 +213,7 @@ fn obo_chain_and_negative_cases() {
         let mid_id = "4b747966-149a-46f6-9002-10d31530f106";
         let down_id = "99999999-9999-4999-8999-999999999999";
 
-        let user_tok = acquire_middle_tier_user_token(srv.http_addr).await;
+        let user_tok = acquire_user_token(srv.http_addr, MIDDLE_TIER_SCOPE).await;
 
         // 1. Valid OBO exchange: Middle-Tier exchanges Alice's token for Downstream API token.
         let obo_form = format!(
@@ -303,7 +311,7 @@ fn group_overage_graph_shim_and_cae_revocation() {
         let mid_id = "4b747966-149a-46f6-9002-10d31530f106";
         let down_id = "99999999-9999-4999-8999-999999999999";
 
-        let user_tok = acquire_middle_tier_user_token(srv.http_addr).await;
+        let user_tok = acquire_user_token(srv.http_addr, MIDDLE_TIER_SCOPE).await;
         let (_, _, jwks_body) = http_raw(
             srv.http_addr,
             "GET",
@@ -331,7 +339,8 @@ fn group_overage_graph_shim_and_cae_revocation() {
         assert!(endpoint.ends_with("/v1.0/users/33333333-3333-4333-8333-333333333333/memberOf"));
 
         // 2. Resolve profile & groups via opt-in `--graph-shim`.
-        let auth_header = format!("Bearer {}", user_tok.access_token);
+        let graph_tok = acquire_user_token(srv.http_addr, GRAPH_SCOPE).await;
+        let auth_header = format!("Bearer {}", graph_tok.access_token);
         let (status, _, me_body) = http_raw(
             srv.http_addr,
             "GET",
@@ -406,7 +415,7 @@ fn group_overage_graph_shim_and_cae_revocation() {
 
         // Fresh token issued AFTER revocation timestamp succeeds on /v1.0/me!
         clock.advance(Duration::from_secs(1));
-        let fresh_tok = acquire_middle_tier_user_token(srv.http_addr).await;
+        let fresh_tok = acquire_user_token(srv.http_addr, GRAPH_SCOPE).await;
         let fresh_header = format!("Bearer {}", fresh_tok.access_token);
         let (status, _, _) = http_raw(
             srv.http_addr,

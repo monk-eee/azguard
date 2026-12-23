@@ -408,6 +408,21 @@ async fn handle_token(
             &OAuthErrorBody::missing_parameter("grant_type", now_iso(state.clock.as_ref())),
         );
     };
+    let has_assertion = form.get("client_assertion").is_some_and(|a| !a.is_empty());
+    if has_assertion
+        && matches!(
+            grant_type,
+            "authorization_code" | "refresh_token" | DEVICE_CODE_GRANT_TYPE | OBO_GRANT_TYPE
+        )
+    {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            &OAuthErrorBody::invalid_client_assertion(
+                "Azguard accepts client_assertion only with grant_type=client_credentials.",
+                now_iso(state.clock.as_ref()),
+            ),
+        );
+    }
     let (basic_id, basic_secret) = extract_basic_auth(&headers);
     match grant_type {
         "client_credentials" => {}
@@ -464,7 +479,6 @@ async fn handle_token(
         );
     };
 
-    let has_assertion = form.get("client_assertion").is_some_and(|a| !a.is_empty());
     let has_secret = form
         .get("client_secret")
         .map(String::as_str)

@@ -129,7 +129,7 @@ Then:
 - **Send `login.windows.net` to Azguard, for the SQL container only.** `CREATE USER ... FROM EXTERNAL PROVIDER` uses that fixed name, so Azguard's certificate must cover it too. Signing in doesn't need it.
 - **Keep Azguard's keys** with `--location`. The engine caches them, so if Azguard restarts with new keys, sign-in fails until SQL restarts.
 
-You don't need to register Azure SQL itself. Azguard names groups `group-<id>`, so use that name in `CREATE USER`. [ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md) lists what is and isn't tested.
+You don't need to register Azure SQL itself. Azguard names groups `group-<id>`, so use that name in `CREATE USER`. [ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md) lists what is and isn't tested, and [tests/azure-sql](tests/azure-sql/README.md) runs the checks.
 
 ## Use in CI (GitHub Actions & Azure DevOps)
 

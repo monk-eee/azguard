@@ -6,6 +6,7 @@
 //!   is enabled.
 
 use crate::admin_directory::admin_directory_router;
+use crate::http::resource_token_shape;
 use crate::store::GuardStore;
 use crate::store_enterprise::RevocationSubject;
 use axum::Router;
@@ -71,6 +72,7 @@ pub struct AdminMintRequest {
     pub groups: Vec<String>,
     #[serde(default)]
     pub ttl_secs: Option<i64>,
+    /// Defaults to `1` for Azure SQL Database and `2` for everything else.
     #[serde(default)]
     pub version: Option<u8>,
 }
@@ -610,10 +612,12 @@ async fn admin_mint_token(
         }
     };
 
-    let version = if req.version == Some(1) {
-        TokenVersion::V1
-    } else {
-        TokenVersion::V2
+    let (audience, default_version) =
+        resource_token_shape(&req.audience, req.audience.clone(), TokenVersion::V2);
+    let version = match req.version {
+        None => default_version,
+        Some(1) => TokenVersion::V1,
+        Some(_) => TokenVersion::V2,
     };
     let resolved_base = resolve_mint_issuer_base(&state, &headers, req.issuer_base_url.as_deref());
     let base = resolved_base.trim_end_matches('/');
@@ -657,7 +661,7 @@ async fn admin_mint_token(
     });
 
     let claims = EntraClaims {
-        aud: req.audience.clone(),
+        aud: audience.clone(),
         iss: iss.clone(),
         iat: now,
         nbf: now,
@@ -704,7 +708,7 @@ async fn admin_mint_token(
             token_type: "Bearer".to_owned(),
             kid: signing_key.kid().to_owned(),
             iss,
-            aud: req.audience,
+            aud: audience,
             tid: tenant.tenant_id,
             oid,
             exp,
