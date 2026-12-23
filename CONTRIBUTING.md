@@ -30,10 +30,15 @@ rather than committing machine-specific paths.
 
 ## Mac checks
 
-Macs are scarce, so pull requests skip the Mac checks. They run on `main` after
-every merge, and a release needs them to pass on its exact commit. If they fail,
-hang or never get a Mac on `main`, an issue opens automatically. Cancelling a run
-by hand doesn't open one. Run them before merging if you change:
+Macs are scarce, so neither pull requests nor merges run the Mac checks. A change
+that breaks macOS shows up the next night or in a release preview:
+
+- **Every night** they run on `main`, but only if its newest commit hasn't passed them
+  yet. If they fail, hang or never get a Mac, an issue opens automatically.
+  Cancelling a run by hand doesn't open one.
+- **A release preview** runs the Rust checks on the exact commit to release.
+
+Run them before merging if you change:
 
 - how files or folders are read, written, renamed, locked or deleted
 - paths, links or temporary folders
@@ -45,3 +50,16 @@ To do that, add the `mac` label to the pull request before your next push. The
 label keeps the Mac checks on until you remove it. To test a branch without
 pushing, run `gh workflow run ci.yml --ref your-branch` and link the run in the
 pull request.
+
+## Releasing
+
+1. Set the version and write its section in `CHANGELOG.md`.
+2. Run the **Release** workflow by hand on the commit you will tag. This preview
+   runs all checks, builds the six archives and the container image, tests them,
+   and publishes nothing. If a job fails, choose **Re-run failed jobs**. After
+   **Re-run all jobs** it's unclear which files were tested, so a tag refuses them.
+3. Push a `vX.Y.Z` tag on exactly that commit. It publishes the preview's files and
+   image in a few minutes and needs no Mac. It stops if that commit has no passed
+   preview, if the preview's files have expired (after 90 days) or if the version is
+   already released. The release page links to the preview, because the signed
+   provenance names the tag's run, which only fetched the files.
