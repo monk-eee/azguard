@@ -14,7 +14,8 @@ use rustls::pki_types::pem::PemObject as _;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -23,6 +24,19 @@ use tokio_rustls::TlsConnector;
 struct DummyCli {
     #[command(flatten)]
     runtime: RuntimeArgs,
+}
+
+/// Panics once when asked for the time.
+#[derive(Default)]
+struct BreaksOnce(AtomicBool);
+
+impl Clock for BreaksOnce {
+    fn now(&self) -> SystemTime {
+        if self.0.swap(false, Ordering::SeqCst) {
+            panic!("the clock is broken");
+        }
+        SystemClock.now()
+    }
 }
 
 fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
@@ -78,7 +92,8 @@ fn tls_generate_serves_https_discovery_and_jwks() {
                 location: std::path::PathBuf::from("./data"),
             })
             .expect("runtime");
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let broken = Arc::new(BreaksOnce::default());
+        let clock: Arc<dyn Clock> = broken.clone();
         let opts = ServerOptions {
             runtime,
             port: 0,
@@ -154,6 +169,30 @@ fn tls_generate_serves_https_discovery_and_jwks() {
         let jwks: JwksDocument = serde_json::from_str(body2).expect("jwks");
         assert_eq!(jwks.keys.len(), 1);
         assert_eq!(jwks.keys[0].alg, "RS256");
+
+        // A panic ends only its own request: the same connection answers the next one.
+        let tcp3 = TcpStream::connect(srv.http_addr).await.expect("tcp3");
+        let handshake = connector.connect(ServerName::try_from("127.0.0.1").expect("ip"), tcp3);
+        let mut tls3 = handshake.await.expect("tls3");
+        broken.0.store(true, Ordering::SeqCst);
+        let incomplete = |connection: &str| {
+            format!(
+                "POST /{tid}/oauth2/v2.0/token HTTP/1.1\r\nHost: {}\r\nConnection: {connection}\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n\r\n",
+                srv.http_addr
+            )
+        };
+        let first = incomplete("keep-alive");
+        tls3.write_all(first.as_bytes()).await.expect("write3");
+        let mut answer = vec![0; 12];
+        tls3.read_exact(&mut answer).await.expect("read3");
+        assert_eq!(answer, b"HTTP/1.1 500");
+        let second = incomplete("close");
+        tls3.write_all(second.as_bytes()).await.expect("write4");
+        let mut rest = Vec::new();
+        tls3.read_to_end(&mut rest).await.expect("read4");
+        let rest = String::from_utf8(rest).expect("utf8");
+        assert!(rest.contains("HTTP/1.1 400"), "{rest}");
 
         srv.stop().await;
     });
