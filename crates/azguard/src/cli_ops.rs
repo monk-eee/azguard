@@ -2,7 +2,7 @@
 
 use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
-use azuniverse_runtime::{create_private_in, keep_private_or_warn};
+use azuniverse_runtime::write_private_file;
 use ohno::{AppError, IntoAppError as _};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -267,16 +267,8 @@ fn write_atomic_file(dest: &Path, content: &[u8]) -> Result<(), AppError> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .into_app_err("failed to create parent directory for federated token")?;
-    let mut tmp = create_private_in(parent)
-        .into_app_err("failed to create temporary file for atomic token write")?;
-    tmp.write_all(content)
-        .into_app_err("failed to write temporary federated token")?;
-    tmp.as_file()
-        .sync_all()
-        .into_app_err("failed to flush temporary federated token")?;
-    tmp.persist(dest)
-        .map_err(|e| ohno::app_err!("failed to persist {}: {}", dest.display(), e.error))?;
-    keep_private_or_warn(dest);
+    write_private_file(dest, content)
+        .map_err(|error| ohno::app_err!("failed to write {}: {error}", dest.display()))?;
     Ok(())
 }
 
