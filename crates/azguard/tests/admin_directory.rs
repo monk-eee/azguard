@@ -127,10 +127,9 @@ async fn http_raw(
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).await.expect("write head");
-    if !body.is_empty() {
-        stream.write_all(body).await.expect("write body");
-    }
+    // One write: the shared admin check answers before it reads a body that comes later.
+    let message = [req.as_bytes(), body].concat();
+    stream.write_all(&message).await.expect("write request");
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw).await.expect("read");
     let text = String::from_utf8(raw).expect("utf8");
@@ -594,6 +593,79 @@ fn admin_posts_must_say_they_send_json() {
         let (status, _, _) =
             http_raw(srv.admin_addr, "POST", "/admin/keys/rotate", &json, b"").await;
         assert_eq!(status, 200);
+        srv.stop().await;
+    });
+}
+
+/// Sends only the head of a POST that announces four body bytes.
+async fn send_head(addr: SocketAddr, path: &str, headers: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let head = format!("POST {path} HTTP/1.1\r\n{headers}Content-Length: 4\r\n\r\n");
+    stream.write_all(head.as_bytes()).await.expect("write head");
+    stream
+}
+
+/// POSTs refused by the sign-in listener's two checks and by the admin JSON check.
+fn refused_posts(srv: &RunningServer) -> [(SocketAddr, String, String, &'static str); 3] {
+    let (http, admin) = (srv.http_addr, srv.admin_addr);
+    [
+        (
+            http,
+            format!("/{TID}/oauth2/v2.0/token"),
+            "Host: other.example\r\n".to_owned(),
+            "--allow-host",
+        ),
+        (
+            http,
+            "/device".to_owned(),
+            format!("Host: {http}\r\nOrigin: https://other.example\r\n"),
+            "from its own page",
+        ),
+        (
+            admin,
+            "/admin/keys/rotate".to_owned(),
+            format!("Host: {admin}\r\n"),
+            "Content-Type: application/json",
+        ),
+    ]
+}
+
+#[test]
+fn a_refused_post_reads_its_body_so_the_error_arrives() {
+    boot_test(async {
+        let (srv, _) = start_dir_server(1_770_000_000).await;
+        for (addr, path, headers, reason) in refused_posts(&srv) {
+            let mut stream = send_head(addr, &path, &headers).await;
+            // Long enough for a server that answers early to close the connection.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let rest =
+                format!("a=b&GET /missing HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+            stream.write_all(rest.as_bytes()).await.expect("write rest");
+            let mut replies = String::new();
+            stream.read_to_string(&mut replies).await.expect("read");
+            assert!(replies.contains(reason), "{path}: {replies}");
+            assert_eq!(replies.matches("HTTP/1.1 ").count(), 2, "{path}: {replies}");
+        }
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn a_refused_post_that_never_sends_its_body_is_answered_and_closed() {
+    boot_test(async {
+        let (srv, _) = start_dir_server(1_770_000_000).await;
+        let mut waiting = Vec::new();
+        for (addr, path, headers, reason) in refused_posts(&srv) {
+            waiting.push((send_head(addr, &path, &headers).await, reason));
+        }
+        for (mut stream, reason) in waiting {
+            let mut reply = String::new();
+            tokio::time::timeout(Duration::from_secs(20), stream.read_to_string(&mut reply))
+                .await
+                .expect("answered without the body")
+                .expect("read");
+            assert!(reply.contains(reason), "{reply}");
+        }
         srv.stop().await;
     });
 }

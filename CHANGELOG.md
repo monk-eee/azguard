@@ -46,8 +46,11 @@ All notable changes to Azguard are documented in this file.
 
 ### Fixed
 
-- On Windows, a refused admin request could drop the connection instead of
-  returning its 403 or 415 error.
+- On Windows, a refused POST could drop the connection instead of returning its
+  error. Azguard now reads the request body first, for up to two seconds and 32 KiB. This
+  covers the admin errors about `--allow-remote-admin-mint` and `Content-Type`,
+  and both refusals on the sign-in and token listener. An admin POST refused for
+  its host name or `Origin` can still drop the connection on Windows.
 
 ## [0.2.0] - 2026-12-20
 
