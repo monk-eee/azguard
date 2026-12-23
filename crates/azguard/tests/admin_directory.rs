@@ -58,7 +58,22 @@ fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
 }
 
 async fn start_dir_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) {
-    let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
+    start_dir_server_on("127.0.0.1", false, frozen_secs).await
+}
+
+async fn start_dir_server_on(
+    bind: &str,
+    allow_remote_admin_mint: bool,
+    frozen_secs: u64,
+) -> (RunningServer, Arc<TestClock>) {
+    let cli = DummyCli::parse_from([
+        "azguard",
+        "--in-memory",
+        "--admin-port",
+        "0",
+        "--bind",
+        bind,
+    ]);
     let runtime = cli
         .runtime
         .resolve(&RuntimeDefaults {
@@ -80,7 +95,7 @@ async fn start_dir_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) {
         managed_identity_secret: Some("test-mi-secret".to_owned()),
         managed_identity_roles: Vec::new(),
         graph_shim: true,
-        allow_remote_admin_mint: false,
+        allow_remote_admin_mint,
         host_admin_url: None,
         shutdown_on_stdin_eof: false,
     };
@@ -451,6 +466,122 @@ fn admin_directory_crud_key_lifecycle_verify_and_aliases() {
         assert_eq!(ev["valid"], false);
         assert_eq!(ev["clock_valid"], false);
 
+        srv.stop().await;
+    });
+}
+
+/// Every request that changes state behind the admin listener.
+const WRITES: &[(&str, &str, &str)] = &[
+    ("POST", "/admin/keys/rotate", "{}"),
+    ("DELETE", "/admin/keys/no-such-kid", ""),
+    (
+        "POST",
+        "/admin/tokens/mint",
+        r#"{"audience":"api://orders"}"#,
+    ),
+    (
+        "POST",
+        "/admin/tokens/revoke",
+        r#"{"oid":"33333333-3333-4333-8333-333333333333"}"#,
+    ),
+    (
+        "POST",
+        "/admin/device/approve",
+        r#"{"user_code":"AAAA-BBBB","user":"alice@contoso.local"}"#,
+    ),
+    ("POST", "/admin/device/deny", r#"{"user_code":"AAAA-BBBB"}"#),
+    (
+        "POST",
+        "/admin/tenants",
+        r#"{"name":"fabrikam-local","domain":"fabrikam.local"}"#,
+    ),
+    ("POST", "/admin/apps", r#"{"display_name":"added"}"#),
+    (
+        "POST",
+        "/admin/users",
+        r#"{"upn":"bob@contoso.local","display_name":"Bob"}"#,
+    ),
+    ("POST", "/admin/assignments", "{}"),
+    (
+        "DELETE",
+        "/admin/apps/4b747966-149a-46f6-9002-10d31530f106",
+        "",
+    ),
+    (
+        "DELETE",
+        "/admin/users/33333333-3333-4333-8333-333333333333",
+        "",
+    ),
+    ("DELETE", "/admin/assignments", ""),
+    ("POST", "/clock/set?to=2030-01-01T00:00:00Z", ""),
+    ("POST", "/clock/advance?by=PT1H", ""),
+    ("POST", "/clock/freeze", ""),
+    ("POST", "/clock/resume", ""),
+];
+
+/// What the admin API reports about its own state.
+async fn admin_state(admin: SocketAddr, clock: &TestClock) -> Vec<String> {
+    let mut state = vec![format!("{} {}", clock.now_millis(), clock.is_frozen())];
+    for path in [
+        "/admin/keys",
+        "/admin/directory",
+        "/admin/tokens/revocations",
+    ] {
+        let (status, _, body) = http_raw(admin, "GET", path, &[], b"").await;
+        assert_eq!(status, 200, "{path}");
+        state.push(body);
+    }
+    state
+}
+
+#[test]
+fn every_admin_write_needs_the_opt_in_on_a_non_loopback_bind() {
+    boot_test(async {
+        let (srv, clock) = start_dir_server_on("0.0.0.0", false, 1_770_000_000).await;
+        let admin = SocketAddr::from(([127, 0, 0, 1], srv.admin_addr.port()));
+        let before = admin_state(admin, &clock).await;
+        for (method, path, body) in WRITES {
+            let json = [("Content-Type", "application/json")];
+            let (status, _, reply) = http_raw(admin, method, path, &json, body.as_bytes()).await;
+            assert_eq!(status, 403, "{method} {path}: {reply}");
+            assert!(reply.contains("--allow-remote-admin-mint"), "{reply}");
+        }
+        assert_eq!(admin_state(admin, &clock).await, before);
+        srv.stop().await;
+
+        let (srv, _) = start_dir_server_on("0.0.0.0", true, 1_770_000_000).await;
+        let admin = SocketAddr::from(([127, 0, 0, 1], srv.admin_addr.port()));
+        let json = [("Content-Type", "application/json")];
+        let (status, _, _) = http_raw(admin, "POST", "/admin/keys/rotate", &json, b"").await;
+        assert_eq!(status, 200);
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn admin_posts_must_say_they_send_json() {
+    boot_test(async {
+        let (srv, clock) = start_dir_server(1_770_000_000).await;
+        let before = admin_state(srv.admin_addr, &clock).await;
+        let refused: [&[(&str, &str)]; 4] = [
+            &[],
+            &[("Content-Type", "text/plain")],
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &[("Content-Type", "text/plain; a=application/json")],
+        ];
+        for (_, path, body) in WRITES.iter().filter(|(method, ..)| *method == "POST") {
+            for headers in refused {
+                let (status, _, reply) =
+                    http_raw(srv.admin_addr, "POST", path, headers, body.as_bytes()).await;
+                assert_eq!(status, 415, "{path} {headers:?}: {reply}");
+            }
+        }
+        assert_eq!(admin_state(srv.admin_addr, &clock).await, before);
+
+        let json = [("Content-Type", "Application/JSON; charset=utf-8")];
+        let (status, _, _) =
+            http_raw(srv.admin_addr, "POST", "/admin/keys/rotate", &json, b"").await;
+        assert_eq!(status, 200);
         srv.stop().await;
     });
 }
