@@ -127,6 +127,7 @@ async fn check_write(State(allowed): State<bool>, request: Request, next: Next) 
         return next.run(request).await;
     }
     if !allowed {
+        discard_body(request).await;
         return json_response(
             StatusCode::FORBIDDEN,
             &json!({
@@ -143,6 +144,7 @@ async fn check_write(State(allowed): State<bool>, request: Request, next: Next) 
         .and_then(|value| value.split(';').next())
         .is_some_and(|value| value.trim().eq_ignore_ascii_case(CONTENT_TYPE_JSON));
     if *method == Method::POST && !is_json {
+        discard_body(request).await;
         return json_response(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             &json!({
@@ -152,6 +154,12 @@ async fn check_write(State(allowed): State<bool>, request: Request, next: Next) 
         );
     }
     next.run(request).await
+}
+
+/// Reads the body of a refused request. Closing a socket with unread data resets the
+/// connection on Windows, and the caller never sees the error.
+async fn discard_body(request: Request) {
+    let _ = to_bytes(request.into_body(), MAX_ADMIN_BODY_BYTES).await;
 }
 
 #[derive(Deserialize)]

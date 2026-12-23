@@ -44,6 +44,11 @@ All notable changes to Azguard are documented in this file.
   `container.network` look like public names, so add them with `--allow-host` for
   sign-in and `--allow-admin-host` for the admin port.
 
+### Fixed
+
+- On Windows, a refused admin request could drop the connection instead of
+  returning its 403 or 415 error.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
