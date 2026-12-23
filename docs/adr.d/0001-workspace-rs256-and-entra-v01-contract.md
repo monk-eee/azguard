@@ -48,6 +48,17 @@ and Linux.
      `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"`, and pass
      `cargo deny --all-features --locked check` with zero ignored advisories.
 
+4. **A panic ends only its own request, on both listeners:**
+   - Azguard uses azuniverse's `PanicGuard`
+     ([azuniverse ADR-0019](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0019-survive-panics-in-single-requests.md)).
+     The client gets a 500, or its connection closes. The log names the panic once, as
+     an error, and `/status` turns degraded.
+   - This holds as long as each change is one transaction, codes and refresh tokens are
+     used up last, and no lock stays poisoned.
+     [`single_use.rs`](../../crates/azguard/tests/single_use.rs) and
+     [`survive_panics.rs`](../../crates/azguard/tests/survive_panics.rs) check it. A panic in
+     an accept loop still stops the process.
+
 ## Alternatives and consequences
 
 - **Using `rsa 0.9`:** rejected due to `RUSTSEC-2023-0071` failing `cargo deny`
