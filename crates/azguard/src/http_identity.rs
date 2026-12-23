@@ -2,7 +2,10 @@
 //! authentication helper, and App Service + IMDS Managed Identity token issuance.
 
 use crate::faults::maybe_inject_http_fault;
-use crate::http::{HttpState, internal_error, json_response, now_iso, now_secs, resolve_base_url};
+use crate::http::{
+    HttpState, internal_error, json_response, now_iso, now_secs, resolve_base_url,
+    resource_token_shape, token_issuer,
+};
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
@@ -35,7 +38,15 @@ pub(crate) async fn authenticate_bearer(
     if !scheme.eq_ignore_ascii_case("bearer") || token.trim().is_empty() {
         return Err(unauthorized_bearer("Expected Bearer token."));
     }
+    authenticate_token(state, headers, token.trim()).await
+}
 
+/// Validates an access token already taken out of the `Authorization` header.
+pub(crate) async fn authenticate_token(
+    state: &HttpState,
+    headers: &HeaderMap,
+    token: &str,
+) -> Result<EntraClaims, Response<Body>> {
     let entries = state
         .store
         .load_keys()
@@ -43,7 +54,7 @@ pub(crate) async fn authenticate_bearer(
         .map_err(|_| internal_error())?;
     let jwks: Vec<_> = entries.iter().map(|e| e.key.to_jwk(None)).collect();
     let jwk_refs: Vec<_> = jwks.iter().collect();
-    let (_hdr, claims) = verify_rs256_jwt(token.trim(), &jwk_refs)
+    let (_hdr, claims) = verify_rs256_jwt(token, &jwk_refs)
         .map_err(|_| unauthorized_bearer("Invalid JWT signature."))?;
 
     let now = now_secs(state.clock.as_ref());
@@ -325,14 +336,18 @@ pub async fn managed_identity_token(
     };
 
     let clean_resource = extract_resource_from_scope(resource).unwrap_or(resource);
+    let resource_app = state
+        .store
+        .find_application(&tenant.tenant_id, clean_resource)
+        .await
+        .ok()
+        .flatten();
+    let version = resource_app
+        .as_ref()
+        .map_or(TokenVersion::V2, |app| app.access_token_version);
+    let (aud, version) = resource_token_shape(clean_resource, clean_resource.to_owned(), version);
     let (caller_client_id, caller_oid, mut roles) = match mi_app {
         Some(app) => {
-            let resource_app = state
-                .store
-                .find_application(&tenant.tenant_id, clean_resource)
-                .await
-                .ok()
-                .flatten();
             let assigned = match resource_app {
                 Some(ref res) => state
                     .store
@@ -366,8 +381,8 @@ pub async fn managed_identity_token(
     let exp = now + tenant.access_token_ttl_secs;
     let base = resolve_base_url(&state, &headers);
     let claims = EntraClaims {
-        aud: clean_resource.to_owned(),
-        iss: format!("{}/{}/v2.0", base.trim_end_matches('/'), tenant.tenant_id),
+        aud,
+        iss: token_issuer(&base, &tenant.tenant_id, version),
         iat: now,
         nbf: now,
         exp,
@@ -378,7 +393,7 @@ pub async fn managed_identity_token(
         azpacr: Some("1".to_owned()),
         appid: Some(caller_client_id.clone()),
         idtyp: Some(IdentityType::App.as_claim().to_owned()),
-        ver: TokenVersion::V2.as_claim().to_owned(),
+        ver: version.as_claim().to_owned(),
         roles,
         scp: None,
         upn: None,

@@ -1,5 +1,6 @@
 //! SQLite WAL persistence for Azguard tenants, apps, users, role assignments, and RS256 signing keys.
 
+use azguard_oidc::certificate::ClientCertificate;
 use azguard_oidc::{RsaSigningKey, TokenVersion};
 use azuniverse_clock::Clock;
 use azuniverse_store::anyspawn::Spawner;
@@ -137,12 +138,23 @@ ALTER TABLE applications ADD COLUMN federated_subjects_json TEXT NOT NULL DEFAUL
 ALTER TABLE applications ADD COLUMN federated_issuers_json TEXT NOT NULL DEFAULT '[]';
 ";
 
+const MIGRATION_V5: &str = r"
+ALTER TABLE applications ADD COLUMN certificates_json TEXT NOT NULL DEFAULT '[]';
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration::sql(1, MIGRATION_V1),
     Migration::sql(2, MIGRATION_V2),
     Migration::sql(3, MIGRATION_V3),
     Migration::sql(4, MIGRATION_V4),
+    Migration::sql(5, MIGRATION_V5),
 ];
+
+/// Columns of `applications` in the order [`map_app_row`] reads them.
+pub(crate) const APP_COLUMNS: &str = "tenant_id, client_id, object_id, display_name, \
+    identifier_uris_json, access_token_version, client_secret, managed_identity, app_roles_json, \
+    scopes_json, redirect_uris_json, federated_subjects_json, federated_issuers_json, \
+    certificates_json";
 
 /// SQLite schema definition for Azguard (`azguard doctor` and `GuardStore::open`).
 pub const GUARD_SCHEMA: Schema = Schema {
@@ -178,6 +190,8 @@ pub struct ApplicationRecord {
     pub scopes: Vec<String>,
     pub federated_subjects: Vec<String>,
     pub federated_issuers: Vec<String>,
+    /// Certificates the app may sign client assertions with.
+    pub certificates: Vec<ClientCertificate>,
 }
 
 impl std::fmt::Debug for ApplicationRecord {
@@ -515,6 +529,13 @@ impl GuardStore {
             serde_json::to_string(&a.federated_subjects).unwrap_or_else(|_| "[]".into());
         let fed_issuers_json =
             serde_json::to_string(&a.federated_issuers).unwrap_or_else(|_| "[]".into());
+        let certificates: Vec<String> = a
+            .certificates
+            .iter()
+            .map(ClientCertificate::to_base64)
+            .collect();
+        let certificates_json =
+            serde_json::to_string(&certificates).unwrap_or_else(|_| "[]".into());
         let ver: i64 = match a.access_token_version {
             TokenVersion::V1 => 1,
             TokenVersion::V2 => 2,
@@ -523,12 +544,9 @@ impl GuardStore {
         self.store
             .write(move |tx| -> Result<(), StoreError> {
                 tx.execute(
-                    "INSERT INTO applications (
-                        tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                        access_token_version, client_secret, managed_identity, app_roles_json,
-                        scopes_json, redirect_uris_json, federated_subjects_json,
-                        federated_issuers_json
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    &format!(
+                        "INSERT INTO applications ({APP_COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT(tenant_id, client_id) DO UPDATE SET
                         object_id = excluded.object_id,
                         display_name = excluded.display_name,
@@ -540,7 +558,9 @@ impl GuardStore {
                         scopes_json = excluded.scopes_json,
                         redirect_uris_json = excluded.redirect_uris_json,
                         federated_subjects_json = excluded.federated_subjects_json,
-                        federated_issuers_json = excluded.federated_issuers_json",
+                        federated_issuers_json = excluded.federated_issuers_json,
+                        certificates_json = excluded.certificates_json"
+                    ),
                     params![
                         a.tenant_id,
                         a.client_id,
@@ -555,6 +575,7 @@ impl GuardStore {
                         redirects_json,
                         fed_subjects_json,
                         fed_issuers_json,
+                        certificates_json,
                     ],
                 )?;
                 Ok(())
@@ -599,13 +620,9 @@ impl GuardStore {
         let tid = tenant_id.to_owned();
         self.store
             .read(move |tx| -> Result<Vec<ApplicationRecord>, StoreError> {
-                let mut stmt = tx.prepare(
-                    "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                            access_token_version, client_secret, managed_identity, app_roles_json,
-                            scopes_json, redirect_uris_json, federated_subjects_json,
-                            federated_issuers_json
-                     FROM applications WHERE tenant_id = ?1 ORDER BY rowid ASC",
-                )?;
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT {APP_COLUMNS} FROM applications WHERE tenant_id = ?1 ORDER BY rowid ASC"
+                ))?;
                 let mapped = stmt.query_map(params![tid], map_app_row)?;
                 let mut out = Vec::new();
                 for row in mapped {
@@ -632,24 +649,16 @@ impl GuardStore {
                 let row = match cid {
                     Some(id) => tx
                         .query_row(
-                            "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                                    access_token_version, client_secret, managed_identity, app_roles_json,
-                                    scopes_json, redirect_uris_json, federated_subjects_json,
-                                    federated_issuers_json
-                             FROM applications
+                            &format!("SELECT {APP_COLUMNS} FROM applications
                              WHERE managed_identity = 1 AND (lower(client_id) = lower(?1) OR lower(object_id) = lower(?1))
-                             LIMIT 1",
+                             LIMIT 1"),
                             params![id],
                             map_app_row,
                         )
                         .optional()?,
                     None => tx
                         .query_row(
-                            "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                                    access_token_version, client_secret, managed_identity, app_roles_json,
-                                    scopes_json, redirect_uris_json, federated_subjects_json,
-                                    federated_issuers_json
-                             FROM applications WHERE managed_identity = 1 ORDER BY rowid ASC LIMIT 1",
+                            &format!("SELECT {APP_COLUMNS} FROM applications WHERE managed_identity = 1 ORDER BY rowid ASC LIMIT 1"),
                             [],
                             map_app_row,
                         )
@@ -808,6 +817,8 @@ pub(crate) fn map_app_row(
     let redirects_json: String = row.get(10)?;
     let fed_subjects_json: String = row.get(11)?;
     let fed_issuers_json: String = row.get(12)?;
+    let certificates_json: String = row.get(13)?;
+    let certificates: Vec<String> = serde_json::from_str(&certificates_json).unwrap_or_default();
     Ok(ApplicationRecord {
         tenant_id: row.get(0)?,
         client_id: row.get(1)?,
@@ -826,6 +837,10 @@ pub(crate) fn map_app_row(
         scopes: serde_json::from_str(&scopes_json).unwrap_or_default(),
         federated_subjects: serde_json::from_str(&fed_subjects_json).unwrap_or_default(),
         federated_issuers: serde_json::from_str(&fed_issuers_json).unwrap_or_default(),
+        certificates: certificates
+            .iter()
+            .filter_map(|text| ClientCertificate::parse(text).ok())
+            .collect(),
     })
 }
 

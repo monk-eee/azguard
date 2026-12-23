@@ -2,7 +2,8 @@
 //! over Azguard's SQLite WAL store.
 
 use crate::store::{
-    ApplicationRecord, AssignmentRecord, GuardStore, UserRecord, map_app_row, map_user_row,
+    APP_COLUMNS, ApplicationRecord, AssignmentRecord, GuardStore, UserRecord, map_app_row,
+    map_user_row,
 };
 use azguard_oidc::RsaSigningKey;
 use azuniverse_store::StoreError;
@@ -118,13 +119,9 @@ impl GuardStore {
     pub async fn list_all_applications(&self) -> Result<Vec<ApplicationRecord>, StoreError> {
         self.store
             .read(|tx| -> Result<Vec<ApplicationRecord>, StoreError> {
-                let mut stmt = tx.prepare(
-                    "SELECT tenant_id, client_id, object_id, display_name, identifier_uris_json,
-                            access_token_version, client_secret, managed_identity, app_roles_json,
-                            scopes_json, redirect_uris_json, federated_subjects_json,
-                            federated_issuers_json
-                     FROM applications ORDER BY rowid ASC",
-                )?;
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT {APP_COLUMNS} FROM applications ORDER BY rowid ASC"
+                ))?;
                 let mapped = stmt.query_map([], map_app_row)?;
                 let mut out = Vec::new();
                 for row in mapped {

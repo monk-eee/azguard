@@ -4,7 +4,7 @@
 use crate::faults::maybe_inject_http_fault;
 use crate::http::{
     HttpState, internal_error, json_response, now_iso, now_secs, parse_form_urlencoded,
-    resolve_base_url,
+    resolve_base_url, resource_token_shape, token_issuer,
 };
 use crate::store::{ApplicationRecord, TenantRecord, UserRecord};
 use crate::store_grants::{AuthCodeOutcome, DevicePollOutcome, RefreshOutcome};
@@ -16,7 +16,8 @@ use azguard_oidc::claims::{
     mint_rs256_id_token, mint_rs256_jwt,
 };
 use azguard_oidc::oauth::{
-    DeviceAuthorizationResponse, OAuthErrorBody, TokenResponse, constant_time_eq, verify_pkce_s256,
+    AZURE_SQL_APP_ID, DeviceAuthorizationResponse, OAuthErrorBody, TokenResponse, constant_time_eq,
+    is_azure_sql, verify_pkce_s256,
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -478,17 +479,17 @@ async fn issue_user_token_response(
     let wants_offline = scopes.contains(&"offline_access");
 
     // Resolve target API resource if a non-OIDC scope carries `<resource>/<perm>`, else target caller.
-    let (aud, scp_value, roles) = resolve_user_target(state, tenant, caller, user, &scopes).await;
+    let (aud, version, scp_value, roles) =
+        resolve_user_target(state, tenant, caller, user, &scopes).await;
 
     let base = resolve_base_url(state, headers);
     let base_trimmed = base.trim_end_matches('/');
-    let iss = format!("{base_trimmed}/{}/v2.0", tenant.tenant_id);
     let now = now_secs(state.clock.as_ref());
     let exp = now + tenant.access_token_ttl_secs;
 
     let mut access_claims = EntraClaims {
         aud,
-        iss: iss.clone(),
+        iss: token_issuer(&base, &tenant.tenant_id, version),
         iat: now,
         nbf: now,
         exp,
@@ -499,7 +500,7 @@ async fn issue_user_token_response(
         azpacr: Some("0".to_owned()),
         appid: Some(caller.client_id.clone()),
         idtyp: Some(IdentityType::User.as_claim().to_owned()),
-        ver: TokenVersion::V2.as_claim().to_owned(),
+        ver: version.as_claim().to_owned(),
         roles: roles.clone(),
         scp: scp_value,
         upn: Some(user.upn.clone()),
@@ -532,7 +533,7 @@ async fn issue_user_token_response(
     let id_token = if wants_openid {
         let id_claims = IdTokenClaims {
             aud: caller.client_id.clone(),
-            iss,
+            iss: token_issuer(&base, &tenant.tenant_id, TokenVersion::V2),
             iat: now,
             nbf: now,
             exp,
@@ -597,9 +598,10 @@ async fn resolve_user_target(
     caller: &ApplicationRecord,
     user: &UserRecord,
     scopes: &[&str],
-) -> (String, Option<String>, Vec<String>) {
+) -> (String, TokenVersion, Option<String>, Vec<String>) {
     let mut resource_client_id = caller.client_id.clone();
     let mut aud = caller.client_id.clone();
+    let mut version = TokenVersion::V2;
     let mut delegated = Vec::new();
 
     for &sc in scopes {
@@ -618,7 +620,10 @@ async fn resolve_user_target(
                 } else {
                     res_app.client_id
                 };
+            } else if is_azure_sql(prefix) {
+                AZURE_SQL_APP_ID.clone_into(&mut resource_client_id);
             }
+            (aud, version) = resource_token_shape(prefix, aud, version);
             if perm != ".default" && !perm.is_empty() {
                 delegated.push(perm.to_owned());
             }
@@ -638,5 +643,5 @@ async fn resolve_user_target(
         }
     }
     let scp = (!delegated.is_empty()).then(|| delegated.join(" "));
-    (aud, scp, roles)
+    (aud, version, scp, roles)
 }

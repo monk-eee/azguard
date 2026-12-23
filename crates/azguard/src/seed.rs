@@ -5,7 +5,7 @@ use crate::store::{
     DEFAULT_GROUP_OVERAGE_THRESHOLD, DEFAULT_REFRESH_TOKEN_TTL_SECS, GuardStore, TenantRecord,
     UserRecord,
 };
-use azguard_oidc::TokenVersion;
+use azguard_oidc::{ClientCertificate, TokenVersion};
 use azuniverse_clock::parse_duration;
 use azuniverse_seed::{DEFAULT_MAX_SEED_FILE_BYTES, load_seed_file, parse_seed_str};
 use ohno::{AppError, IntoAppError as _};
@@ -63,6 +63,9 @@ pub struct AppSeed {
     pub federated_subjects: Vec<String>,
     #[serde(default)]
     pub federated_issuers: Vec<String>,
+    /// PEM certificates the app may sign in with instead of a secret.
+    #[serde(default)]
+    pub certificates: Vec<String>,
 }
 
 /// One `[[users]]` entry in `azguard.toml`.
@@ -186,6 +189,12 @@ pub async fn apply_seed_document(
                 ));
             }
         };
+        let certificates = a
+            .certificates
+            .iter()
+            .map(|text| ClientCertificate::parse(text))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| ohno::app_err!("app '{}': {err}", a.display_name))?;
         store
             .upsert_application(&ApplicationRecord {
                 tenant_id: tenant.tenant_id,
@@ -201,6 +210,7 @@ pub async fn apply_seed_document(
                 scopes: a.scopes.clone(),
                 federated_subjects: a.federated_subjects.clone(),
                 federated_issuers: a.federated_issuers.clone(),
+                certificates,
             })
             .await
             .into_app_err("failed to persist seeded application")?;

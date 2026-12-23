@@ -1,4 +1,5 @@
-//! Entra ID v2.0/v1.0 OpenID Connect discovery and MSAL instance discovery documents.
+//! Entra ID v2.0/v1.0 OpenID Connect discovery, MSAL instance discovery and WS-Federation
+//! metadata documents.
 
 use serde::{Deserialize, Serialize};
 
@@ -150,9 +151,55 @@ impl InstanceDiscoveryResponse {
     }
 }
 
+/// Builds the WS-Federation metadata document, the older format in which the Azure SQL engine
+/// reads token-signing certificates. `certificates` are base64 DER, as in a JWK's `x5c`.
+#[must_use]
+pub fn federation_metadata(issuer: &str, certificates: &[String]) -> String {
+    let issuer = issuer
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;");
+    let keys: String = certificates
+        .iter()
+        .map(|certificate| {
+            format!(
+                "<KeyDescriptor use=\"signing\"><KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
+                 <X509Data><X509Certificate>{certificate}</X509Certificate></X509Data></KeyInfo></KeyDescriptor>"
+            )
+        })
+        .collect();
+    let role = |kind: &str| {
+        format!(
+            "<RoleDescriptor xsi:type=\"fed:{kind}\" \
+             protocolSupportEnumeration=\"http://docs.oasis-open.org/wsfed/federation/200706\" \
+             xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+             xmlns:fed=\"http://docs.oasis-open.org/wsfed/federation/200706\">{keys}</RoleDescriptor>"
+        )
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><EntityDescriptor ID=\"_azguard\" entityID=\"{issuer}\" \
+         xmlns=\"urn:oasis:names:tc:SAML:2.0:metadata\">{}{}<IDPSSODescriptor \
+         protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\">{keys}</IDPSSODescriptor></EntityDescriptor>",
+        role("SecurityTokenServiceType"),
+        role("ApplicationServiceType"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn federation_metadata_lists_every_certificate_and_escapes_the_issuer() {
+        let certificates = ["AAAA".to_owned(), "BBBB".to_owned()];
+        let xml = federation_metadata("https://a\"><x/>&/{tenantid}/", &certificates);
+        for certificate in &certificates {
+            let element = format!("<X509Certificate>{certificate}</X509Certificate>");
+            assert_eq!(xml.matches(&element).count(), 3);
+        }
+        assert!(xml.contains("entityID=\"https://a&quot;>&lt;x/>&amp;/{tenantid}/\""));
+        assert!(!xml.contains("  "));
+    }
 
     #[test]
     fn discovery_includes_tenant_scoped_userinfo_endpoint() {

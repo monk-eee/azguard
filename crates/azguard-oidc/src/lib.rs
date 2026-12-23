@@ -4,16 +4,20 @@
 //!   constant-time RS256 signing and verification, and Entra JWKS formatting.
 //! - [`claims`]: Strongly typed Entra v1.0/v2.0 JWT claims, RS256 minting/verification,
 //!   and token-safe [`claims::TokenAudit`] summaries.
-//! - [`discovery`]: Entra v2.0/v1.0 OpenID configuration and MSAL instance discovery documents.
+//! - [`certificate`]: Client certificates and the assertions signed with them.
+//! - [`discovery`]: Entra v2.0/v1.0 OpenID configuration, MSAL instance discovery and
+//!   WS-Federation metadata documents.
 //! - [`oauth`]: OAuth 2.0 token/managed-identity responses, scope parsing, constant-time secret
 //!   verification, and Entra `AADSTS*` error payloads.
 
+pub mod certificate;
 pub mod claims;
 pub mod discovery;
 pub mod error;
 pub mod keys;
 pub mod oauth;
 
+pub use certificate::{ClientCertificate, verify_certificate_assertion};
 pub use claims::{
     EntraClaims, IdTokenClaims, IdentityType, JwtHeader, MintedJwt, TokenAudit, TokenVersion,
     UserInfoResponse, apply_group_overage, compute_at_hash, mint_rs256_id_token, mint_rs256_jwt,

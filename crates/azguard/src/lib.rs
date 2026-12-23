@@ -4,6 +4,7 @@ pub mod admin_directory;
 pub mod admin_ext;
 pub mod cli;
 pub mod cli_ops;
+mod client_auth;
 pub mod conformance;
 pub mod faults;
 pub mod graph_shim;
