@@ -59,6 +59,19 @@ and Linux.
      [`survive_panics.rs`](../../crates/azguard/tests/survive_panics.rs) check it. A panic in
      an accept loop still stops the process.
 
+5. **Old signing keys are deleted a day after their last token has expired:**
+   - A token is signed only with a key from `signing_key_until(exp)`, which saves the
+     expiry first. It is rounded up to the next hour, so most tokens need no write. The key
+     that signs is never deleted.
+   - The time goes into the unused column `retired_at_ms`, so there is no new schema and
+     an earlier version still opens the database.
+   - Earlier versions don't save the expiry. To keep the record true when someone goes back
+     and forward again, our key is stored as `verify_only` even while it signs. An earlier
+     version then makes a key of its own and only checks tokens with ours. Its keys have no
+     record and are never deleted automatically.
+   - Rejected: a fixed time after the rotation, because `/admin/tokens/mint` accepts any
+     lifetime.
+
 ## Alternatives and consequences
 
 - **Using `rsa 0.9`:** rejected due to `RUSTSEC-2023-0071` failing `cargo deny`

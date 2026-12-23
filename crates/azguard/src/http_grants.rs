@@ -533,7 +533,7 @@ async fn issue_user_token_response(
         &member_of_url,
     );
 
-    let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
+    let Ok(Some(signing_key)) = state.store.signing_key_until(exp).await else {
         return internal_error();
     };
     let Ok(minted_at) = mint_rs256_jwt(&signing_key, &access_claims) else {

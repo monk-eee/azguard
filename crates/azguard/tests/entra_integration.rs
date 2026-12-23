@@ -439,3 +439,54 @@ fn only_local_and_allowed_host_names_reach_the_sign_in_listener() {
         srv.stop().await;
     });
 }
+
+/// Clients find a key for every token that is still valid, also one with a long lifetime.
+#[test]
+fn old_keys_leave_the_published_list_once_no_token_needs_them() {
+    boot_test(async {
+        let (srv, clock) = start_test_server(1_750_000_000).await;
+        let json = [("Content-Type", "application/json")];
+        let mint = async |ttl: Option<i64>| -> AdminMintResponse {
+            let request = json!({ "audience": "api://orders", "ttl_secs": ttl });
+            let request = serde_json::to_vec(&request).expect("json");
+            let (status, body) = http_request(
+                srv.admin_addr,
+                "POST",
+                "/admin/tokens/mint",
+                &json,
+                &request,
+            )
+            .await;
+            assert_eq!(status, 200, "{body}");
+            serde_json::from_str(&body).expect("mint")
+        };
+        let rotate = async || {
+            let (status, _) =
+                http_request(srv.admin_addr, "POST", "/admin/keys/rotate", &json, b"").await;
+            assert_eq!(status, 200);
+        };
+        let checks = async |token: &AdminMintResponse| {
+            let path = format!("/{}/discovery/v2.0/keys", token.tid);
+            let (_, body) = http_request(srv.http_addr, "GET", &path, &[], b"").await;
+            let published: JwksDocument = serde_json::from_str(&body).expect("jwks");
+            let keys: Vec<_> = published.keys.iter().collect();
+            verify_rs256_jwt(&token.access_token, &keys).is_ok()
+        };
+        let short = mint(None).await;
+        rotate().await;
+        let long = mint(Some(10 * 365 * 86_400)).await;
+        rotate().await;
+        assert!(checks(&short).await && checks(&long).await);
+
+        clock.advance(Duration::from_secs(86_400));
+        rotate().await;
+        assert!(checks(&short).await, "expired less than a day ago");
+        clock.advance(Duration::from_secs(3 * 3600));
+        rotate().await;
+        assert!(!checks(&short).await, "no longer needed");
+        clock.advance(Duration::from_secs(9 * 365 * 86_400));
+        rotate().await;
+        assert!(checks(&long).await, "still valid");
+        srv.stop().await;
+    });
+}

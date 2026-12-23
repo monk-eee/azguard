@@ -5,6 +5,7 @@ use crate::store::{
     APP_COLUMNS, ApplicationRecord, AssignmentRecord, GuardStore, UserRecord, map_app_row,
     map_user_row,
 };
+use crate::store_keys::SIGNING_KID;
 use azguard_oidc::RsaSigningKey;
 use azuniverse_store::StoreError;
 use azuniverse_store::rusqlite::{OptionalExtension as _, params};
@@ -48,11 +49,12 @@ impl GuardStore {
         let rows = self
             .store
             .read(|tx| -> Result<Vec<RawKeyRow>, StoreError> {
-                let mut stmt = tx.prepare(
-                    "SELECT kid, state, pkcs8_der, created_at_ms FROM signing_keys
-                         WHERE state IN ('active', 'verify_only')
-                         ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, created_at_ms DESC",
-                )?;
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT kid, iif(kid = ({SIGNING_KID}), 'active', 'verify_only') AS shown,
+                            pkcs8_der, created_at_ms
+                     FROM signing_keys WHERE state IN ('active', 'verify_only')
+                     ORDER BY shown, created_at_ms DESC, rowid DESC"
+                ))?;
                 let mapped = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -92,21 +94,19 @@ impl GuardStore {
         let target = kid.to_owned();
         self.store
             .write(move |tx| -> Result<DeleteKeyOutcome, StoreError> {
-                let state: Option<String> = tx
-                    .query_row(
-                        "SELECT state FROM signing_keys WHERE kid = ?1",
-                        params![target],
-                        |r| r.get(0),
-                    )
+                let signs =
+                    format!("SELECT kid = ({SIGNING_KID}) FROM signing_keys WHERE kid = ?1");
+                let signs: Option<bool> = tx
+                    .query_row(&signs, params![target], |r| r.get(0))
                     .optional()?;
-                let Some(state) = state else {
-                    return Ok(DeleteKeyOutcome::NotFound);
-                };
-                if state == "active" {
-                    return Ok(DeleteKeyOutcome::ActiveKeyRefused);
-                }
-                tx.execute("DELETE FROM signing_keys WHERE kid = ?1", params![target])?;
-                Ok(DeleteKeyOutcome::Deleted)
+                Ok(match signs {
+                    None => DeleteKeyOutcome::NotFound,
+                    Some(true) => DeleteKeyOutcome::ActiveKeyRefused,
+                    Some(false) => {
+                        tx.execute("DELETE FROM signing_keys WHERE kid = ?1", params![target])?;
+                        DeleteKeyOutcome::Deleted
+                    }
+                })
             })
             .await?
     }

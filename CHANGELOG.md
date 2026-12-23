@@ -33,6 +33,21 @@ All notable changes to Azguard are documented in this file.
   day after they have expired, used or not.
 - **Signing in no longer gets slower with every key rotation.** Azguard loaded all signing
   keys for each sign-in. Now it loads only the one it signs with.
+- **Old signing keys no longer pile up.** Azguard kept every key it had ever used and sent
+  them all to every client. After several hundred rotations the list was too long for
+  Azcipher, Azbus and others that use azuniverse to accept. Now Azguard notes when a key's
+  last token expires and removes the key a day later. Clients still find a key for every
+  token that is valid, also for one from `azguard token mint` with a long lifetime. What
+  you may notice:
+  - After a rotation, the old key leaves the published list, usually about a day after its
+    last token has expired.
+  - A test that checks the signature of a token that expired long ago fails once its key is
+    gone.
+  - If you move the test clock far ahead and back, keys removed in between don't return.
+  - Keys from before this update stay, because Azguard doesn't know what they signed. To
+    remove them, `GET /admin/keys` on the admin port lists them, and
+    `DELETE /admin/keys/<kid>` removes one. If there are 50 or more, Azguard mentions it
+    when it starts.
 - **Key rotation no longer holds up sign-ins.** While Azguard made a new signing key,
   every sign-in waited until it was done. In our tests an app's sign-in then took 110 ms
   or more; now it takes about 5 ms. Listing the directory holds up sign-ins less too.
@@ -47,7 +62,8 @@ All notable changes to Azguard are documented in this file.
   lost. Now that request gets a 500, or its connection closes, and all others go on. The
   log has an error with the place in the code, and `/status` reports `health` as
   `degraded` with the number of panics. Please report it.
-- **For users of the azguard crate:** `RefreshOutcome` has a new variant,
+- **For users of the azguard crate:** `active_signing_key` and `insert_active_key` are gone.
+  Use `signing_key_until` with the token's expiry, and `rotate_signing_key`. `RefreshOutcome` has a new variant,
   `SessionRevoked`, so a `match` that lists every variant needs one more arm. It's now
   `#[non_exhaustive]`: add a `_` arm.
 - Uses azuniverse 0.3.7.

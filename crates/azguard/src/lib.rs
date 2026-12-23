@@ -20,6 +20,7 @@ pub mod store;
 pub mod store_directory;
 pub mod store_enterprise;
 pub mod store_grants;
+pub mod store_keys;
 pub mod tls;
 
 use crate::admin_ext::{AdminExtState, admin_ext_router};
@@ -41,7 +42,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{info, warn};
 
 /// Default Entra OIDC/OAuth2/MI HTTP(S) port in the Azuniverse `10050` block.
 pub const DEFAULT_PORT: u16 = 10050;
@@ -49,6 +50,9 @@ pub const DEFAULT_PORT: u16 = 10050;
 pub const DEFAULT_ADMIN_PORT: u16 = 10051;
 /// Default local Managed Identity secret when `--managed-identity-secret` is omitted.
 pub const DEFAULT_MANAGED_IDENTITY_SECRET: &str = "azguard-local-identity-secret";
+
+/// From here on, a start mentions the old keys that are never deleted automatically.
+const MANY_OLD_KEYS: i64 = 50;
 
 /// Server configuration resolved from CLI flags or programmatic callers.
 pub struct ServerOptions {
@@ -247,6 +251,17 @@ pub async fn start_server(
     let admin_addr = admin_listener
         .local_addr()
         .into_app_err("failed to inspect Azguard admin address")?;
+
+    let unknown = store.keys_of_unknown_use().await;
+    let unknown = unknown.into_app_err("failed to count the signing keys")?;
+    if unknown >= MANY_OLD_KEYS {
+        warn!(
+            "{unknown} old signing keys are kept and sent to every client, because an earlier \
+             version of Azguard made them and didn't record how long their tokens are valid. \
+             Delete those you no longer need: GET http://{admin_addr}/admin/keys lists them, \
+             and DELETE http://{admin_addr}/admin/keys/<kid> removes one"
+        );
+    }
 
     let mut admin = Admin::new("azguard", env!("CARGO_PKG_VERSION"))
         .with_access(options.admin_access.clone())

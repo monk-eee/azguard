@@ -683,7 +683,7 @@ async fn admin_mint_token(
         rh: "0.AZGUARD".to_owned(),
     };
 
-    let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
+    let Ok(Some(signing_key)) = state.store.signing_key_until(exp).await else {
         return json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &json!({ "error": "no active signing key" }),

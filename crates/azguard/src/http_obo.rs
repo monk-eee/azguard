@@ -276,7 +276,7 @@ pub async fn handle_obo_grant(
         &member_of_url,
     );
 
-    let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
+    let Ok(Some(signing_key)) = state.store.signing_key_until(downstream_claims.exp).await else {
         return internal_error();
     };
     let Ok(minted) = mint_rs256_jwt(&signing_key, &downstream_claims) else {
