@@ -77,6 +77,11 @@ that were tested.
 - **Graph lookups by tenant:** `/v1.0/{tenant}/users`, `groups`, `applications` and
   `servicePrincipals`, with exact `eq` filters and `$select`.
 
+### Changed
+
+- **Faster replies over plain HTTP on Linux.** A reply sent in several small writes no
+  longer waits about 40 ms. This comes with azuniverse 0.3.5.
+
 ## [0.2.1] - 2026-12-23
 
 ### Security

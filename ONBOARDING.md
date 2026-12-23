@@ -2,7 +2,7 @@
 
 Azguard is a two-crate Rust workspace implementing a local Microsoft Entra ID
 authentication emulator on top of the [Azuniverse](https://github.com/monk-eee/azuniverse)
-platform crates (`=0.3.4`).
+platform crates (`=0.3.5`).
 
 ## Workspace layering
 
