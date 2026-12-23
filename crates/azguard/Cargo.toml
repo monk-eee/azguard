@@ -39,6 +39,7 @@ uuid = { workspace = true }
 [dev-dependencies]
 azuniverse-bench = { workspace = true }
 azuniverse-identity = { workspace = true }
+rcgen = { workspace = true }
 
 [lints]
 workspace = true

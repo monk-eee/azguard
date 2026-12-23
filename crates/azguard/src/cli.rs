@@ -5,6 +5,7 @@ use crate::cli_ops::{
     run_token_mint,
 };
 use crate::conformance;
+use crate::http_guard::{ALLOW_ADMIN_HOST_ENV, ALLOW_HOST_ENV};
 use crate::store::{DEFAULT_TENANT_ID, GUARD_SCHEMA};
 use crate::{
     DEFAULT_ADMIN_PORT, DEFAULT_MANAGED_IDENTITY_SECRET, DEFAULT_PORT, ServerOptions, run_serve,
@@ -13,8 +14,8 @@ use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
-    ConformanceCommand, ConformanceFormat, RuntimeArgs, RuntimeDefaults, admin_get, init_logging,
-    validate_bind_safety,
+    AdminAccessArgs, AllowedHost, ConformanceCommand, ConformanceFormat, RuntimeArgs,
+    RuntimeDefaults, admin_get, init_logging, validate_bind_safety,
 };
 use azuniverse_store::{DiskLayout, inspect, require_directory};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -207,6 +208,8 @@ struct ServeCmd {
     #[arg(long)]
     tls_generate: bool,
     /// Additional DNS SAN hostname(s) to include in generated TLS certificates (repeatable).
+    /// Azguard also answers requests addressed to these names. A wildcard covers one label, so
+    /// `*.com` would trust every name directly under `.com`. Use names you control.
     #[arg(long = "tls-host", value_name = "HOST")]
     tls_hosts: Vec<String>,
     /// PEM server certificate chain path (must be paired with `--tls-key`).
@@ -233,6 +236,12 @@ struct ServeCmd {
     /// Enable the opt-in minimal Microsoft Graph shim (`/v1.0/me`, `/v1.0/users/{id}/memberOf`).
     #[arg(long)]
     graph_shim: bool,
+    /// Trust an extra Host name on the sign-in and token listener (no port, repeatable). Adds to
+    /// `AZGUARD_ALLOW_HOST`. Local, private and `--public-url`/`--tls-host` names need no flag.
+    #[arg(long, value_name = "NAME")]
+    allow_host: Vec<AllowedHost>,
+    #[command(flatten)]
+    access: AdminAccessArgs,
     /// Allow admin changes, including `/admin/tokens/mint`, when binding a non-loopback address
     /// (e.g., isolated containers).
     #[arg(long)]
@@ -290,6 +299,16 @@ fn run() -> Result<(), AppError> {
             let host_admin_url = std::env::var(crate::host_reg::ADMIN_URL_ENV)
                 .ok()
                 .filter(|v| !v.trim().is_empty());
+            let env = |name| std::env::var(name).unwrap_or_default();
+            let mut allow_hosts = cmd.allow_host;
+            allow_hosts.extend(
+                AllowedHost::parse_list(&env(ALLOW_HOST_ENV))
+                    .into_app_err_with(|| format!("invalid {ALLOW_HOST_ENV}"))?,
+            );
+            let admin_access = cmd
+                .access
+                .resolve(Some(&env(ALLOW_ADMIN_HOST_ENV)))
+                .into_app_err_with(|| format!("invalid {ALLOW_ADMIN_HOST_ENV}"))?;
             let boot =
                 BootOptions::new("azguard").with_seismograph_monitor(runtime.seismograph_monitor);
             let options = ServerOptions {
@@ -302,6 +321,8 @@ fn run() -> Result<(), AppError> {
                 managed_identity_secret: cmd.managed_identity_secret,
                 managed_identity_roles: cmd.managed_identity_roles,
                 graph_shim: cmd.graph_shim,
+                allow_hosts,
+                admin_access,
                 allow_remote_admin_mint: cmd.allow_remote_admin_mint,
                 host_admin_url,
                 shutdown_on_stdin_eof: cmd.shutdown_on_stdin_eof,

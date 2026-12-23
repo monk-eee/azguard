@@ -16,7 +16,7 @@ Azguard is an open-source, single-binary Rust emulator for **Microsoft Entra ID 
 
 Applications keep their real production authentication middleware and SDKs — **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`), `Microsoft.Identity.Web`, MSAL (`.NET`, `Python`, `JavaScript`, `Java`, `Go`), `Azure.Identity` (`DefaultAzureCredential`), and custom RS256 JWKS validators — and point their `Instance` / `Authority` / `IDENTITY_ENDPOINT` configuration at Azguard.
 
-Azguard builds on pinned `azuniverse-*` (`=0.2.1`) platform crates for CLI plumbing, `arty` runtime bootstrap, admin/health/metrics server, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, request tracing/redaction, SQLite WAL storage, and host discovery. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
+Azguard builds on pinned `azuniverse-*` (`=0.3.4`) platform crates for CLI plumbing, `arty` runtime bootstrap, admin/health/metrics server, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, request tracing/redaction, SQLite WAL storage, and host discovery. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
 
 ---
 
@@ -164,7 +164,7 @@ MISE 2.x / Microsoft.Identity.Web / MSAL / Azure.Identity / Rust Entra validator
                                        |
                        +---------------+---------------+
                        |                               |
-                 azguard-oidc                 azuniverse-* (=0.2.1)
+                 azguard-oidc                 azuniverse-* (=0.3.4)
            (sans-I/O Entra protocol,    (runtime, clock, store, tls, faults,
             claims, PKCE, AADSTS)        trace, seed, discovery, testkit, bench)
 ```
@@ -196,7 +196,7 @@ An FSTOP pack adds an `azguard` component providing `entra-auth/v1` (OIDC author
 
 ## 8. Persistence model (SQLite WAL)
 
-Backed by `azuniverse-store` (`=0.2.1`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`):
+Backed by `azuniverse-store` (`=0.3.4`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`):
 
 - `signing_keys`: `(kid, alg, state [active|verify_only|retired], pkcs8_der_or_path, n_b64, e_b64, x5t, created_at_ms, retired_at_ms)`.
 - `tenants`: `(tenant_id, name, domain, default_token_ttl_secs, default_refresh_ttl_secs)`.
@@ -267,8 +267,10 @@ scopes = ["access_as_user"]
 ## 10. Local safety and explicit non-goals
 
 ### Safety rules (non-negotiable)
-- **Loopback by default:** binds `127.0.0.1` unless explicitly overridden. `--test-clock`, `--fault-injection`, and `/admin/tokens/mint` refuse non-loopback binds unless explicitly opted in for an isolated container network (`--allow-unsafe-remote-admin` or equivalent explicit flag).
-- **Admin changes:** every admin request that changes state needs a loopback bind or `--allow-remote-admin-mint`. POSTs that change state must send `Content-Type: application/json`.
+- **Loopback by default:** binds `127.0.0.1` unless `--bind` says otherwise. `--test-clock` and `--fault-injection` always refuse a non-loopback bind. Admin changes, including `/admin/tokens/mint`, need `--allow-remote-admin-mint` there.
+- **Admin changes:** POSTs that change state must send `Content-Type: application/json`.
+- **Admin callers:** the admin listener refuses requests from other websites. On loopback it answers loopback names; on any other address it also answers IP addresses, single-label names and private suffixes. `--allow-admin-host` adds names.
+- **Host names:** the sign-in and token listener answers local, private and configured names only (`--public-url`, `--tls-host`, `--allow-host`, and the names in a supplied certificate). It checks `Origin` only for `POST /device`, which must come from its own address or `--public-url`, because web apps on other origins sign in through the rest.
 - **Synthetic identity boundary:** Azguard never signs with, imports, or proxies real Microsoft Entra ID keys or credentials. Issuer URLs reflect Azguard's own local authority by default (never silently spoofing `login.microsoftonline.com`).
 - **Redaction everywhere:** tokens, private keys, client secrets, auth codes, and refresh tokens are never logged, printed in error messages, or written raw into cassettes.
 - **No silent downgrade:** unsigned (`alg: none`) or algorithm-confused assertions are rejected; `client_secret` uses constant-time comparison.

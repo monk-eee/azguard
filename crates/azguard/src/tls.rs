@@ -21,6 +21,8 @@ pub struct TlsBundle {
     pub http_acceptor: TlsAcceptor,
     pub ca_certificate_pem: Option<String>,
     pub ca_pem_path: Option<PathBuf>,
+    /// DNS names in a certificate the operator supplied; empty for a generated one.
+    pub certificate_names: Vec<String>,
     pub(crate) _temp_dir: Option<TempDir>,
 }
 
@@ -67,6 +69,9 @@ pub fn prepare_tls(
         .build(&dir_path, &sans, now)
         .into_app_err("failed to prepare TLS identity via azuniverse-tls")?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let certificate_names = settings
+        .certificate_names()
+        .into_app_err("failed to read the names in the TLS certificate")?;
 
     let ca_pem_path = if let Some(pem) = &ca_certificate_pem {
         let path = dir_path.join("azguard-ca.pem");
@@ -80,6 +85,7 @@ pub fn prepare_tls(
         http_acceptor: TlsAcceptor::from(Arc::new(config)),
         ca_certificate_pem,
         ca_pem_path,
+        certificate_names,
         _temp_dir: temp_dir,
     })
 }

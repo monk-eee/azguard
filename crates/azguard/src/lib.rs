@@ -11,6 +11,7 @@ pub mod graph_shim;
 pub mod host_reg;
 pub mod http;
 pub mod http_grants;
+pub mod http_guard;
 pub mod http_identity;
 pub mod http_obo;
 pub mod login_ui;
@@ -29,7 +30,8 @@ use crate::store::GuardStore;
 use crate::tls::{TlsBundle, TlsListener, prepare_tls};
 use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_runtime::{
-    Admin, RuntimeConfig, Shutdown, bind_admin, exec, serve_admin, serve_arty, shutdown_on_signal,
+    Admin, AdminAccess, AllowedHost, RuntimeConfig, Shutdown, bind_admin, exec, serve_admin,
+    serve_arty, shutdown_on_signal,
 };
 use azuniverse_store::{DiskLayout, Location};
 use ohno::{AppError, IntoAppError as _};
@@ -58,6 +60,10 @@ pub struct ServerOptions {
     pub managed_identity_secret: Option<String>,
     pub managed_identity_roles: Vec<String>,
     pub graph_shim: bool,
+    /// Extra names the sign-in and token listener answers to.
+    pub allow_hosts: Vec<AllowedHost>,
+    /// Who may call the admin listener.
+    pub admin_access: AdminAccess,
     pub allow_remote_admin_mint: bool,
     /// Optional supervising `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`).
     pub host_admin_url: Option<String>,
@@ -156,15 +162,17 @@ pub async fn start_server(
     };
 
     let is_tls = tls_bundle.is_some();
-    let (http_tls, ca_certificate_pem, ca_pem_path, tls_temp_dir) = match tls_bundle {
-        Some(bundle) => (
-            Some(bundle.http_acceptor),
-            bundle.ca_certificate_pem,
-            bundle.ca_pem_path,
-            bundle._temp_dir,
-        ),
-        None => (None, None, None, None),
-    };
+    let (http_tls, ca_certificate_pem, ca_pem_path, certificate_names, tls_temp_dir) =
+        match tls_bundle {
+            Some(bundle) => (
+                Some(bundle.http_acceptor),
+                bundle.ca_certificate_pem,
+                bundle.ca_pem_path,
+                bundle.certificate_names,
+                bundle._temp_dir,
+            ),
+            None => (None, None, None, Vec::new(), None),
+        };
 
     let http_bind = SocketAddr::new(options.runtime.bind, options.port);
     let http_listener = TcpListener::bind(http_bind)
@@ -203,6 +211,7 @@ pub async fn start_server(
         graph_shim: options.graph_shim,
         faults: faults.clone(),
     });
+    let http_router = http_guard::protect(http_router, options, &certificate_names);
 
     let shutdown = Shutdown::new();
 
@@ -226,6 +235,7 @@ pub async fn start_server(
         .into_app_err("failed to inspect Azguard admin address")?;
 
     let mut admin = Admin::new("azguard", env!("CARGO_PKG_VERSION"))
+        .with_access(options.admin_access.clone())
         .with_clock(Arc::clone(&clock))
         .with_routes(admin_ext_router(AdminExtState {
             store: store.clone(),

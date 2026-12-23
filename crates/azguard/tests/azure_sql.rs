@@ -141,6 +141,8 @@ where
             managed_identity_secret: Some("test-mi-header".to_owned()),
             managed_identity_roles: Vec::new(),
             graph_shim: true,
+            allow_hosts: Vec::new(),
+            admin_access: Default::default(),
             allow_remote_admin_mint: false,
             host_admin_url: None,
             shutdown_on_stdin_eof: false,

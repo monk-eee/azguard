@@ -512,15 +512,7 @@ async fn handle_token(
             );
         }
         let base = resolve_base_url(&state, &headers);
-        let base = base.trim_end_matches('/');
-        let suffix = match endpoint_version {
-            TokenVersion::V2 => "oauth2/v2.0/token",
-            TokenVersion::V1 => "oauth2/token",
-        };
-        let endpoints = [
-            format!("{base}/{}/{suffix}", tenant.tenant_id),
-            format!("{base}{path}"),
-        ];
+        let endpoints = token_endpoints(&base, &tenant, &tenant_seg);
         if let Err(err_body) = verify_client_assertion(&state, &caller, assertion, &endpoints).await
         {
             return json_response(StatusCode::UNAUTHORIZED, err_body.as_ref());
@@ -652,6 +644,24 @@ async fn handle_token(
             refresh_token: None,
         },
     )
+}
+
+/// This server's token URLs for `tenant`, as clients write them in an assertion's `aud`:
+/// with the tenant's ID, name or domain, or the segment this request used, such as
+/// `common`, and with the v2.0 or v1.0 path.
+fn token_endpoints(base: &str, tenant: &TenantRecord, requested: &str) -> Vec<String> {
+    let base = base.trim_end_matches('/');
+    [
+        tenant.tenant_id.as_str(),
+        &tenant.name,
+        &tenant.domain,
+        requested,
+    ]
+    .into_iter()
+    .flat_map(|name| {
+        ["oauth2/v2.0/token", "oauth2/token"].map(|path| format!("{base}/{name}/{path}"))
+    })
+    .collect()
 }
 
 fn build_app_claims(
