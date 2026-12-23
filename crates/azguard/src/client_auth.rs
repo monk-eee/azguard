@@ -104,7 +104,11 @@ async fn verify_client_assertion(
     let jwks: Vec<_> = entries.iter().map(|e| e.key.to_jwk(None)).collect();
     let jwk_refs: Vec<_> = jwks.iter().collect();
     let (_hdr, claims) = verify_rs256_raw(assertion, &jwk_refs)
-        .map_err(|_| reject("Client assertion signature or format is invalid."))?;
+        .map_err(|_| {
+            reject(
+                "Client assertion signature or format is invalid. If this app uses a certificate, register it under `certificates`.",
+            )
+        })?;
     let Some(exp) = claims.get("exp").and_then(Value::as_i64) else {
         return Err(reject("Client assertion is missing exp claim."));
     };

@@ -34,8 +34,13 @@ Apps can also sign in with a certificate, on every grant.
 - **An invalid `client_assertion` is refused on every grant.** The authorization
   code, refresh token and device code grants used to ignore it. They now check it as
   client credentials does, and answer 401 with `AADSTS700027` before the code or
-  token is used up. Valid ones keep working. Check that an app that uses a
-  certificate has it registered (see [Certificate sign-in](README.md#sign-in-with-a-certificate)).
+  token is used up. Check apps that use one of these:
+  - **A certificate:** register it for the app (see
+    [Certificate sign-in](README.md#sign-in-with-a-certificate)).
+  - **Workload identity:** Azguard must have issued the assertion, for example with
+    `azguard token federated`. One from a real cluster or from Entra used to be
+    ignored on these three grants and now gets 401. `federated_subjects` doesn't
+    change that.
 - **An `eq` filter on Graph users matches the whole value,** ignoring case.
   `displayName eq 'Ali'` no longer finds "Alice". Use `startswith(displayName,'Ali')`.
 - **Graph filters that Azguard can't apply return 400.** On groups, applications and
@@ -56,8 +61,9 @@ Apps can also sign in with a certificate, on every grant.
   `/admin/tokens/mint`.
 - Certificate sign-in with MSAL for Java, JavaScript or Go.
 
-[ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md#results) lists the versions that were
-tested.
+The Azure SQL checks ran against the real engine with Azguard built from commit
+`3e71a19`. [ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md#results) lists the versions
+that were tested.
 
 ### Added
 

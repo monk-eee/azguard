@@ -512,7 +512,9 @@ fn an_app_signs_in_with_its_registered_certificate_and_nothing_else() {
         }
         let stranger = RsaSigningKey::generate().expect("stranger");
         let forged = sign_rs256(&stranger, &header, &good);
-        assert_eq!(lab.engine_sign_in(&forged).await.0, 401);
+        let (status, body) = lab.engine_sign_in(&forged).await;
+        assert_eq!(status, 401);
+        assert!(body.contains("register it under `certificates`"), "{body}");
     });
 }
 
