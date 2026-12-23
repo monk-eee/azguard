@@ -1,6 +1,6 @@
 name: Mac alert
 
-# Pull requests skip the Mac checks, so a Mac failure first shows up on main.
+# The Mac checks run on main once a night, so nobody is waiting for the result.
 on:
   workflow_run:
     workflows: [Repository checks]
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   report:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository
+    if: github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -37,6 +37,7 @@ jobs:
           while IFS=$'\t' read -r id result url name; do
             case "$result" in
               success) ;;
+              skipped) echo "$name already passed on this commit" ;;
               cancelled)
                 # GitHub also records a hang and a missing Mac as cancelled. Only the annotation differs.
                 why=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message' </dev/null)
@@ -58,7 +59,7 @@ jobs:
               gh issue comment "$issue" --body "$body"
             else
               gh issue create --title "$title" --assignee "$GITHUB_REPOSITORY_OWNER" --body "$body
-          Pull requests skip the Mac checks, so main is where problems show up. A release can't be published until they pass on its commit. Close this issue once they pass on main again."
+          The Mac checks run once a night, so any change since they last passed can be the cause. A release can't be published until they pass on its commit. Close this issue once they pass on main again."
             fi
           }
           if [[ -n "$failed" ]]; then report "Mac checks failed on main" "$failed"; fi
