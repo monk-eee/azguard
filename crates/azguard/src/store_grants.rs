@@ -3,7 +3,7 @@
 use crate::store::{GuardStore, UserRecord};
 use azguard_oidc::sha256_hex;
 use azuniverse_store::StoreError;
-use azuniverse_store::rusqlite::{OptionalExtension as _, params};
+use azuniverse_store::rusqlite::{OptionalExtension as _, Transaction, params};
 use uuid::Uuid;
 
 /// Default authorization code lifetime (10 minutes, matching Entra ID).
@@ -59,14 +59,13 @@ pub struct RefreshTokenRecord {
     pub new_refresh_token: String,
 }
 
-/// Who a refresh token or an approved device code signs in, and for what.
+/// Who a refresh token signs in, and for what.
 #[derive(Debug, Clone)]
 pub struct UserGrant {
     pub tenant_id: String,
     pub client_id: String,
     pub user_oid: String,
     pub scope: String,
-    /// When a refresh token was issued; 0 for a device code.
     pub issued_at_secs: i64,
 }
 
@@ -224,53 +223,45 @@ impl GuardStore {
         &self,
         raw_token: &str,
     ) -> Result<Option<UserGrant>, StoreError> {
-        self.find_grant(
-            raw_token,
-            "SELECT tenant_id, client_id, user_oid, scope, issued_at_secs FROM refresh_tokens
-             WHERE token_hash = ?1 AND revoked_at_secs IS NULL AND expires_at_secs >= ?2",
-        )
-        .await
-    }
-
-    /// Looks up an approved device code that can still be redeemed, without using it up.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError`] on database failure.
-    pub async fn find_approved_device_code(
-        &self,
-        raw_device_code: &str,
-    ) -> Result<Option<UserGrant>, StoreError> {
-        self.find_grant(
-            raw_device_code,
-            "SELECT tenant_id, client_id, user_oid, scope, 0 FROM device_codes
-             WHERE device_code_hash = ?1 AND status = 'approved' AND user_oid IS NOT NULL
-               AND expires_at_secs >= ?2",
-        )
-        .await
-    }
-
-    async fn find_grant(
-        &self,
-        raw: &str,
-        query: &'static str,
-    ) -> Result<Option<UserGrant>, StoreError> {
-        let hash = sha256_hex(raw);
+        let hash = sha256_hex(raw_token);
         let now = self.clock.now_millis() / 1000;
         self.store
             .read(move |tx| -> Result<Option<UserGrant>, StoreError> {
                 Ok(tx
-                    .query_row(query, params![hash, now], |r| {
-                        Ok(UserGrant {
-                            tenant_id: r.get(0)?,
-                            client_id: r.get(1)?,
-                            user_oid: r.get(2)?,
-                            scope: r.get(3)?,
-                            issued_at_secs: r.get(4)?,
-                        })
-                    })
+                    .query_row(
+                        "SELECT tenant_id, client_id, user_oid, scope, issued_at_secs
+                         FROM refresh_tokens
+                         WHERE token_hash = ?1 AND revoked_at_secs IS NULL
+                           AND expires_at_secs >= ?2",
+                        params![hash, now],
+                        |r| {
+                            Ok(UserGrant {
+                                tenant_id: r.get(0)?,
+                                client_id: r.get(1)?,
+                                user_oid: r.get(2)?,
+                                scope: r.get(3)?,
+                                issued_at_secs: r.get(4)?,
+                            })
+                        },
+                    )
                     .optional()?)
             })
+            .await?
+    }
+
+    /// Looks up the state of a device code, without using it up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on database failure.
+    pub async fn find_device_code(
+        &self,
+        raw_device_code: &str,
+    ) -> Result<DevicePollOutcome, StoreError> {
+        let dc_hash = sha256_hex(raw_device_code);
+        let now = self.clock.now_millis() / 1000;
+        self.store
+            .read(move |tx| device_code_state(tx, &dc_hash, now))
             .await?
     }
 
@@ -553,57 +544,60 @@ impl GuardStore {
         let now = self.clock.now_millis() / 1000;
         self.store
             .write(move |tx| -> Result<DevicePollOutcome, StoreError> {
-                type RowTuple = (String, String, String, String, Option<String>, i64);
-                let row: Option<RowTuple> = tx
-                    .query_row(
-                        "SELECT tenant_id, client_id, scope, status, user_oid, expires_at_secs
-                         FROM device_codes WHERE device_code_hash = ?1",
+                let outcome = device_code_state(tx, &dc_hash, now)?;
+                if matches!(
+                    outcome,
+                    DevicePollOutcome::Approved { .. } | DevicePollOutcome::Denied
+                ) {
+                    tx.execute(
+                        "UPDATE device_codes SET status = 'consumed' WHERE device_code_hash = ?1",
                         params![dc_hash],
-                        |r| {
-                            Ok((
-                                r.get(0)?,
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                                r.get(5)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((tenant_id, client_id, scope, status, user_oid, expires_at)) = row else {
-                    return Ok(DevicePollOutcome::NotFound);
-                };
-                if now > expires_at {
-                    return Ok(DevicePollOutcome::Expired);
+                    )?;
                 }
-                match status.as_str() {
-                    "pending" => Ok(DevicePollOutcome::Pending),
-                    "denied" => {
-                        tx.execute(
-                            "UPDATE device_codes SET status = 'consumed' WHERE device_code_hash = ?1",
-                            params![dc_hash],
-                        )?;
-                        Ok(DevicePollOutcome::Denied)
-                    }
-                    "approved" => {
-                        let Some(oid) = user_oid else {
-                            return Ok(DevicePollOutcome::Denied);
-                        };
-                        tx.execute(
-                            "UPDATE device_codes SET status = 'consumed' WHERE device_code_hash = ?1",
-                            params![dc_hash],
-                        )?;
-                        Ok(DevicePollOutcome::Approved {
-                            tenant_id,
-                            client_id,
-                            user_oid: oid,
-                            scope,
-                        })
-                    }
-                    _ => Ok(DevicePollOutcome::NotFound),
-                }
+                Ok(outcome)
             })
             .await?
     }
+}
+
+fn device_code_state(
+    tx: &Transaction<'_>,
+    dc_hash: &str,
+    now: i64,
+) -> Result<DevicePollOutcome, StoreError> {
+    type RowTuple = (String, String, String, String, Option<String>, i64);
+    let row: Option<RowTuple> = tx
+        .query_row(
+            "SELECT tenant_id, client_id, scope, status, user_oid, expires_at_secs
+             FROM device_codes WHERE device_code_hash = ?1",
+            params![dc_hash],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((tenant_id, client_id, scope, status, user_oid, expires_at)) = row else {
+        return Ok(DevicePollOutcome::NotFound);
+    };
+    if now > expires_at {
+        return Ok(DevicePollOutcome::Expired);
+    }
+    Ok(match (status.as_str(), user_oid) {
+        ("pending", _) => DevicePollOutcome::Pending,
+        ("approved", Some(user_oid)) => DevicePollOutcome::Approved {
+            tenant_id,
+            client_id,
+            user_oid,
+            scope,
+        },
+        ("approved" | "denied", _) => DevicePollOutcome::Denied,
+        _ => DevicePollOutcome::NotFound,
+    })
 }

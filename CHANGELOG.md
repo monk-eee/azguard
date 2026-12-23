@@ -10,7 +10,11 @@ All notable changes to Azguard are documented in this file.
   code or refresh token first and made the new tokens afterwards. If a request stopped in
   between, for example because the client disconnected, the code was gone. With a refresh
   token it was worse: when the app tried again, Azguard took it for a stolen token and
-  signed the person out. Now it uses them up last.
+  signed the person out. Now it uses them up last. If the connection breaks after that,
+  so that only the answer is lost, the person still has to sign in again.
+- **Signing in with a deleted user or app gets a clear answer.** A code or refresh token
+  for one was answered with an internal error (500). Now it's `invalid_grant`, which tells
+  the app to sign in again, and the code or token is used up.
 
 ## [0.3.1] - 2026-12-24
 

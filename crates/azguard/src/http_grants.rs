@@ -178,10 +178,11 @@ pub async fn handle_authorization_code_grant(
         );
     }
 
+    let ticket = Ticket::AuthCode(code);
     let record = match state.store.find_auth_code(code).await {
         Ok(Some(record)) => record,
         Ok(None) => {
-            return use_up(state, Ticket::AuthCode(code), tenant)
+            return use_up(state, ticket, tenant)
                 .await
                 .err()
                 .unwrap_or_else(internal_error);
@@ -192,14 +193,13 @@ pub async fn handle_authorization_code_grant(
         || !record.client_id.eq_ignore_ascii_case(&caller.client_id)
         || record.redirect_uri != redirect_uri
     {
-        let _ = use_up(state, Ticket::AuthCode(code), tenant).await;
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::invalid_grant(
-                "Authorization code does not match client_id or redirect_uri.",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
+        return refuse(
+            state,
+            ticket,
+            tenant,
+            "Authorization code does not match client_id or redirect_uri.",
+        )
+        .await;
     }
 
     if let Some(challenge) = record.code_challenge.as_deref() {
@@ -208,30 +208,31 @@ pub async fn handle_authorization_code_grant(
             .map(String::as_str)
             .filter(|s| !s.is_empty())
         else {
-            let _ = use_up(state, Ticket::AuthCode(code), tenant).await;
+            let _ = use_up(state, ticket, tenant).await;
             return json_response(
                 StatusCode::BAD_REQUEST,
                 &OAuthErrorBody::missing_parameter("code_verifier", now_iso(state.clock.as_ref())),
             );
         };
         if !verify_pkce_s256(verifier, challenge) {
-            let _ = use_up(state, Ticket::AuthCode(code), tenant).await;
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                &OAuthErrorBody::invalid_grant(
-                    "PKCE code_verifier does not match code_challenge.",
-                    now_iso(state.clock.as_ref()),
-                ),
-            );
+            return refuse(
+                state,
+                ticket,
+                tenant,
+                "PKCE code_verifier does not match code_challenge.",
+            )
+            .await;
         }
     }
 
-    let Ok(Some(user)) = state
+    let user = match state
         .store
         .find_user(&tenant.tenant_id, &record.user_oid)
         .await
-    else {
-        return internal_error();
+    {
+        Ok(Some(user)) => user,
+        Ok(None) => return refuse(state, ticket, tenant, "The user no longer exists.").await,
+        Err(_) => return internal_error(),
     };
     issue_user_token_response(
         state,
@@ -240,7 +241,7 @@ pub async fn handle_authorization_code_grant(
         &user,
         &record.scope,
         record.nonce,
-        Ticket::AuthCode(code),
+        ticket,
         headers,
     )
     .await
@@ -270,10 +271,11 @@ pub async fn handle_refresh_token_grant(
         .or(basic_id)
         .filter(|s| !s.is_empty());
 
+    let ticket = Ticket::RefreshToken(refresh_token);
     let grant = match state.store.find_refresh_token(refresh_token).await {
         Ok(Some(grant)) => grant,
         Ok(None) => {
-            return use_up(state, Ticket::RefreshToken(refresh_token), tenant)
+            return use_up(state, ticket, tenant)
                 .await
                 .err()
                 .unwrap_or_else(internal_error);
@@ -283,29 +285,34 @@ pub async fn handle_refresh_token_grant(
     if grant.tenant_id != tenant.tenant_id
         || client_id.is_some_and(|cid| !cid.eq_ignore_ascii_case(&grant.client_id))
     {
-        let _ = use_up(state, Ticket::RefreshToken(refresh_token), tenant).await;
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::invalid_grant(
-                "Refresh token does not match tenant or client_id.",
-                now_iso(state.clock.as_ref()),
-            ),
-        );
+        return refuse(
+            state,
+            ticket,
+            tenant,
+            "Refresh token does not match tenant or client_id.",
+        )
+        .await;
     }
 
-    let Ok(Some(caller)) = state
+    let caller = match state
         .store
         .find_application(&tenant.tenant_id, &grant.client_id)
         .await
-    else {
-        return internal_error();
+    {
+        Ok(Some(caller)) => caller,
+        Ok(None) => {
+            return refuse(state, ticket, tenant, "The application no longer exists.").await;
+        }
+        Err(_) => return internal_error(),
     };
-    let Ok(Some(user)) = state
+    let user = match state
         .store
         .find_user(&tenant.tenant_id, &grant.user_oid)
         .await
-    else {
-        return internal_error();
+    {
+        Ok(Some(user)) => user,
+        Ok(None) => return refuse(state, ticket, tenant, "The user no longer exists.").await,
+        Err(_) => return internal_error(),
     };
 
     if let Ok(Some(_nbf)) = state
@@ -319,7 +326,7 @@ pub async fn handle_refresh_token_grant(
         )
         .await
     {
-        let _ = use_up(state, Ticket::RefreshToken(refresh_token), tenant).await;
+        let _ = use_up(state, ticket, tenant).await;
         return json_response(
             StatusCode::BAD_REQUEST,
             &OAuthErrorBody::interaction_required_cae(
@@ -334,17 +341,7 @@ pub async fn handle_refresh_token_grant(
         .filter(|s| !s.is_empty())
         .cloned()
         .unwrap_or(grant.scope);
-    issue_user_token_response(
-        state,
-        tenant,
-        &caller,
-        &user,
-        &scope,
-        None,
-        Ticket::RefreshToken(refresh_token),
-        headers,
-    )
-    .await
+    issue_user_token_response(state, tenant, &caller, &user, &scope, None, ticket, headers).await
 }
 
 /// Handles `grant_type=urn:ietf:params:oauth:grant-type:device_code`. A client that proved who
@@ -368,55 +365,45 @@ pub async fn handle_device_code_grant(
     };
 
     let ticket = Ticket::DeviceCode(device_code);
-    let grant = match state.store.find_approved_device_code(device_code).await {
-        Ok(Some(grant)) => grant,
-        Ok(None) => {
-            return use_up(state, ticket, tenant)
-                .await
-                .err()
-                .unwrap_or_else(internal_error);
-        }
-        Err(_) => return internal_error(),
-    };
-    let refusal = if grant.tenant_id != tenant.tenant_id {
+    let (tenant_id, client_id, user_oid, scope) =
+        match state.store.find_device_code(device_code).await {
+            Ok(DevicePollOutcome::Approved {
+                tenant_id,
+                client_id,
+                user_oid,
+                scope,
+            }) => (tenant_id, client_id, user_oid, scope),
+            Ok(refused) => {
+                if matches!(refused, DevicePollOutcome::Denied) {
+                    let _ = use_up(state, ticket, tenant).await;
+                }
+                return device_code_refusal(state, &refused);
+            }
+            Err(_) => return internal_error(),
+        };
+    let refusal = if tenant_id != tenant.tenant_id {
         Some("Device code belongs to another tenant.")
-    } else if proven_client.is_some_and(|proven| !proven.eq_ignore_ascii_case(&grant.client_id)) {
+    } else if proven_client.is_some_and(|proven| !proven.eq_ignore_ascii_case(&client_id)) {
         Some("Device code does not match client_id.")
     } else {
         None
     };
     if let Some(refusal) = refusal {
-        let _ = use_up(state, ticket, tenant).await;
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &OAuthErrorBody::invalid_grant(refusal, now_iso(state.clock.as_ref())),
-        );
+        return refuse(state, ticket, tenant, refusal).await;
     }
-    let Ok(Some(caller)) = state
-        .store
-        .find_application(&grant.tenant_id, &grant.client_id)
-        .await
-    else {
-        return internal_error();
+    let caller = match state.store.find_application(&tenant_id, &client_id).await {
+        Ok(Some(caller)) => caller,
+        Ok(None) => {
+            return refuse(state, ticket, tenant, "The application no longer exists.").await;
+        }
+        Err(_) => return internal_error(),
     };
-    let Ok(Some(user)) = state
-        .store
-        .find_user(&grant.tenant_id, &grant.user_oid)
-        .await
-    else {
-        return internal_error();
+    let user = match state.store.find_user(&tenant_id, &user_oid).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return refuse(state, ticket, tenant, "The user no longer exists.").await,
+        Err(_) => return internal_error(),
     };
-    issue_user_token_response(
-        state,
-        tenant,
-        &caller,
-        &user,
-        &grant.scope,
-        None,
-        ticket,
-        headers,
-    )
-    .await
+    issue_user_token_response(state, tenant, &caller, &user, &scope, None, ticket, headers).await
 }
 
 /// What a client redeems for tokens. Each works once.
@@ -430,8 +417,8 @@ enum Ticket<'a> {
 /// Uses `ticket` up and returns the refresh token that replaces it, if it was one. Otherwise
 /// returns why it can't be used.
 ///
-/// Call this last. If a request stops after it, the client has nothing left to retry with, and
-/// a second try with an old refresh token signs the person out.
+/// Call this last. If a request stops after it, or its answer never arrives, the client has
+/// nothing left to retry with, and a second try with an old refresh token signs the person out.
 async fn use_up(
     state: &HttpState,
     ticket: Ticket<'_>,
@@ -458,29 +445,47 @@ async fn use_up(
             }
             Err(_) => return Err(internal_error()),
         },
-        Ticket::DeviceCode(code) => {
-            let now = || now_iso(state.clock.as_ref());
-            let error = match state.store.poll_device_code(code).await {
-                Ok(DevicePollOutcome::Approved { .. }) => return Ok(None),
-                Ok(DevicePollOutcome::Pending) => OAuthErrorBody::authorization_pending(now()),
-                Ok(DevicePollOutcome::Expired) => OAuthErrorBody::expired_token(now()),
-                Ok(DevicePollOutcome::Denied) => {
-                    OAuthErrorBody::access_denied("User declined device-code authorization.", now())
-                }
-                Ok(DevicePollOutcome::NotFound) => OAuthErrorBody::invalid_grant(
-                    "Device code is invalid or already consumed.",
-                    now(),
-                ),
-                Err(_) => return Err(internal_error()),
-            };
-            return Err(json_response(StatusCode::BAD_REQUEST, &error));
-        }
+        Ticket::DeviceCode(code) => match state.store.poll_device_code(code).await {
+            Ok(DevicePollOutcome::Approved { .. }) => return Ok(None),
+            Ok(refused) => return Err(device_code_refusal(state, &refused)),
+            Err(_) => return Err(internal_error()),
+        },
     };
     Err(json_response(
         StatusCode::BAD_REQUEST,
         &OAuthErrorBody::invalid_grant(refusal, now_iso(state.clock.as_ref())),
     ))
 }
+
+/// Uses `ticket` up without giving tokens for it, and answers `invalid_grant`.
+async fn refuse(
+    state: &HttpState,
+    ticket: Ticket<'_>,
+    tenant: &TenantRecord,
+    why: &str,
+) -> Response<Body> {
+    let _ = use_up(state, ticket, tenant).await;
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &OAuthErrorBody::invalid_grant(why, now_iso(state.clock.as_ref())),
+    )
+}
+
+fn device_code_refusal(state: &HttpState, outcome: &DevicePollOutcome) -> Response<Body> {
+    let now = now_iso(state.clock.as_ref());
+    let error = match outcome {
+        DevicePollOutcome::Pending => OAuthErrorBody::authorization_pending(now),
+        DevicePollOutcome::Expired => OAuthErrorBody::expired_token(now),
+        DevicePollOutcome::Denied => {
+            OAuthErrorBody::access_denied("User declined device-code authorization.", now)
+        }
+        DevicePollOutcome::NotFound | DevicePollOutcome::Approved { .. } => {
+            OAuthErrorBody::invalid_grant("Device code is invalid or already consumed.", now)
+        }
+    };
+    json_response(StatusCode::BAD_REQUEST, &error)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn issue_user_token_response(
     state: &HttpState,
