@@ -18,7 +18,7 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Status
 
-**[`v0.2.1`](https://github.com/monk-eee/azguard/releases/tag/v0.2.1) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.2.1`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.3.0`](https://github.com/monk-eee/azguard/releases/tag/v0.3.0) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.3.0`, and 6 signed native binaries on GitHub Releases).**
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
@@ -44,7 +44,7 @@ Or run the multi-arch distroless container from GHCR (no Rust toolchain required
 
 ```sh
 docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 \
-  ghcr.io/monk-eee/azguard:0.2.1
+  ghcr.io/monk-eee/azguard:0.3.0
 ```
 
 Or run from source:
@@ -89,8 +89,28 @@ Then point any combination of resource emulators at Azguard's live JWKS URL (`ht
 | **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.2` |
 | **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.3` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.2` |
-| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.2.1` |
+| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.3.0` |
 | **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.2` |
+
+## Sign in with a certificate
+
+An app can prove who it is with a certificate instead of a client secret. Register the public part in the seed:
+
+```toml
+[[apps]]
+tenant = "contoso-local"
+client_id = "5a1e0000-0000-4000-8000-000000000001"
+display_name = "web"
+certificates = ["""
+-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----
+"""]
+```
+
+Then give the certificate and its key to MSAL (`WithCertificate`) or Azure Identity (`ClientCertificateCredential`), and turn off instance discovery. It works for every way of getting a token: client credentials, a sign-in code, renewal and on-behalf-of. MSAL needs HTTPS, so start Azguard with `--tls-generate` and trust its `azguard-ca.pem`. The [MSAL test clients](tests/msal-certificate) show the settings for .NET and Python.
+
+Azguard checks the signature, not the certificate's own dates or issuer.
 
 ## Use with Azure SQL
 
@@ -143,7 +163,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       azguard:
-        image: ghcr.io/monk-eee/azguard:0.2.1
+        image: ghcr.io/monk-eee/azguard:0.3.0
         ports:
           - 10050:10050
           - 10051:10051
@@ -173,7 +193,7 @@ pool:
 resources:
   containers:
     - container: azguard
-      image: ghcr.io/monk-eee/azguard:0.2.1
+      image: ghcr.io/monk-eee/azguard:0.3.0
       ports:
         - 10050:10050
         - 10051:10051

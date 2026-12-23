@@ -96,7 +96,7 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
 - **Token Issuance (`POST /{tenant}/oauth2/v2.0/token` & v1 `/oauth2/token`):**
   - `grant_type=client_credentials`:
     - `client_secret` (constant-time verification against seeded secrets).
-    - `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` (`private_key_jwt`, certificates registered on the app & federated workload identity assertions).
+    - `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` (`private_key_jwt`, certificates registered on the app & federated workload identity assertions). The authorization code, refresh token, device code and on-behalf-of grants accept it too, and check it before they use up a code or token.
   - Full Entra v2.0 & v1.0 access token claim synthesis: `iss`, `aud` (bare GUID or `api://<guid>` per resource/version), `iat`, `nbf`, `exp` (from `azuniverse-clock`), `tid`, `oid`, `sub`, `azp`, `azpacr`, `appid`, `idtyp` (`"app"` / `"user"`), `ver` (`"2.0"` / `"1.0"`), `roles`, `scp`, `upn`, `name`, `uti`, `rh`.
   - Respects `accessTokenAcceptedVersion` (`1` or `2`) per seeded target API app registration.
   - Azure SQL Database always gets v1.0 tokens with `aud` = `https://database.windows.net/`, registered or not.

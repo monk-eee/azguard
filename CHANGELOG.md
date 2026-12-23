@@ -4,50 +4,72 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
-### Security
+## [0.3.0] - 2026-12-23
 
-- **Graph routes accept only tokens for Microsoft Graph or for Azguard itself.**
-  This can break apps that call `--graph-shim` routes such as `/v1.0/me` with
-  another token. Before, a token for Key Vault or any other service could list
-  the directory. Now it gets 401. Ask for `https://graph.microsoft.com/.default`
-  instead. When a person signs in, register Microsoft Graph in the seed and ask
-  for a scope such as `https://graph.microsoft.com/User.Read`:
+Microsoft's Azure SQL Database container can now use Azguard as its Entra tenant.
+Apps can also sign in with a certificate, on every grant.
 
-  ```toml
-  [[apps]]
-  tenant = "contoso-local"
-  client_id = "00000003-0000-0000-c000-000000000000"
-  display_name = "Microsoft Graph"
-  identifier_uris = ["https://graph.microsoft.com"]
-  ```
+### What may break
 
-- **Only client credentials accepts `client_assertion`.** The authorization code,
-  refresh token, device code and on-behalf-of grants used to ignore it, so even
-  an invalid one passed. They now return 401 with `AADSTS700027`. Use a client
-  secret for them.
+- **You can't go back to an older version with the same data directory.** 0.3.0
+  upgrades the directory you pass to `--location` the first time it opens it. Older
+  versions then refuse to start with it. Copy the directory before you upgrade if
+  you may need to go back. `--in-memory` isn't affected.
+- **`User.Read` alone no longer works on the `--graph-shim` routes,** such as
+  `/v1.0/me`. They now accept only tokens for Microsoft Graph or for Azguard itself,
+  and answer 401 to any other. Before, a token for Key Vault or any other service
+  could list the directory. When a person signs in, do both of these:
+  1. Ask for `https://graph.microsoft.com/User.Read` instead of `User.Read`.
+  2. Register Microsoft Graph in the seed:
 
-### Upgrading
+     ```toml
+     [[apps]]
+     tenant = "contoso-local"
+     client_id = "00000003-0000-0000-c000-000000000000"
+     display_name = "Microsoft Graph"
+     identifier_uris = ["https://graph.microsoft.com"]
+     ```
 
-- **Copy your data directory first if you may need to go back.** This version
-  upgrades the directory you pass to `--location`, and older versions of Azguard
-  then refuse to open it. `--in-memory` isn't affected.
+  An app that signs in as itself asks for `https://graph.microsoft.com/.default`.
+- **An invalid `client_assertion` is refused on every grant.** The authorization
+  code, refresh token and device code grants used to ignore it. They now check it as
+  client credentials does, and answer 401 with `AADSTS700027` before the code or
+  token is used up. Valid ones keep working. Check that an app that uses a
+  certificate has it registered (see [Certificate sign-in](README.md#sign-in-with-a-certificate)).
+- **An `eq` filter on Graph users matches the whole value,** ignoring case.
+  `displayName eq 'Ali'` no longer finds "Alice". Use `startswith(displayName,'Ali')`.
+- **Graph filters that Azguard can't apply return 400.** On groups, applications and
+  service principals, `$filter` used to be ignored.
+- **Managed identity tokens follow the resource's `access_token_version`.** They
+  were always v2.0. A resource registered with version 1 now gets a v1.0 token.
+- **`/oauth2/token` sends `expires_in` as a string** for client credentials, as
+  Entra's v1.0 endpoint does. It also adds `expires_on`, `not_before` and `resource`.
+- **Tokens for `https://database.windows.net` are always v1.0** with that audience,
+  including those from `/admin/tokens/mint` and `azguard token mint`. An explicit
+  `version` in a mint request still wins.
+
+### Not tested
+
+- Azure SQL on ARM64 or in Docker, a live Azure SQL Database, and drivers other than
+  Microsoft.Data.SqlClient, such as JDBC, ODBC and Go.
+- People signing in to Azure SQL interactively. The checks use tokens from
+  `/admin/tokens/mint`.
+- Certificate sign-in with MSAL for Java, JavaScript or Go.
+
+[ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md#results) lists the versions that were
+tested.
 
 ### Added
 
-- **Azure SQL Database sign-in ([ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md)):** Microsoft's Azure SQL Database container can use Azguard as its Entra tenant. See [Use with Azure SQL](README.md#use-with-azure-sql).
-- **Certificate sign-in:** apps can register `certificates` in the seed or through `POST /admin/apps`, and use them instead of a client secret, for client credentials only.
+- **Azure SQL Database sign-in:** see [Use with Azure SQL](README.md#use-with-azure-sql).
+- **Certificate sign-in:** register `certificates` in the seed or through
+  `POST /admin/apps`, and use one instead of a client secret. Tested with MSAL.NET,
+  MSAL for Python and both Azure Identity libraries: sign-in with a code, renewal,
+  on-behalf-of and client credentials.
+- **Workload identity on every grant,** including refresh and on-behalf-of.
 - **WS-Federation metadata** at `/{tenant}/FederationMetadata/2007-06/FederationMetadata.xml`.
-- **Graph lookups by tenant:** `/v1.0/{tenant}/users`, `groups`, `applications` and `servicePrincipals`, with exact `eq` filters and `$select`.
-
-### Changed
-
-- Tokens for `https://database.windows.net` are always v1.0 with that audience, as in Entra.
-- Managed identity tokens follow the registered resource's `access_token_version`. They were always v2.0 before.
-- `/oauth2/token` returns `expires_in` as a string for client credentials, and adds `expires_on`, `not_before` and `resource`, as Entra's v1.0 endpoint does.
-- Graph `$filter` on groups, applications and service principals is applied instead of ignored. An unsupported filter returns 400.
-- An `eq` filter on Graph users matches the whole value, ignoring case. `displayName eq 'Ali'` no longer finds "Alice". Use `startswith(displayName,'Ali')` for that.
-- An `eq` filter on a field Azguard can't filter by returns 400 and lists the fields you can use. This covers users, groups, applications and service principals.
-- `/admin/tokens/mint` and `azguard token mint` issue v1.0 tokens for Azure SQL with the audience `https://database.windows.net/`. An explicit `version` in the request still wins.
+- **Graph lookups by tenant:** `/v1.0/{tenant}/users`, `groups`, `applications` and
+  `servicePrincipals`, with exact `eq` filters and `$select`.
 
 ## [0.2.1] - 2026-12-23
 
