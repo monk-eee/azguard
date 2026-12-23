@@ -32,6 +32,11 @@ All notable changes to Azguard are documented in this file.
 - `/oauth2/token` returns `expires_in` as a string for client credentials, and adds `expires_on`, `not_before` and `resource`, as Entra's v1.0 endpoint does.
 - Graph `$filter` on groups, applications and service principals is applied instead of ignored. An unsupported filter returns 400.
 
+### Fixed
+
+- On Windows, a refused admin request could drop the connection instead of
+  returning its 403 or 415 error.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
