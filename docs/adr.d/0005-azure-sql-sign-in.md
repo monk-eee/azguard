@@ -98,7 +98,7 @@ All 30 checks passed on 23 December 2026.
 
 | Component | Version tested |
 | --- | --- |
-| Azguard | Built from commit `c568713`, which reports 0.2.0 |
+| Azguard | 0.2.1 plus unreleased changes, built from commit `3e71a19` |
 | Azure SQL Database container | 18.0.256.6210, `sha256:a3591ad6a6b0e47e768de141cd211c0bef2bf0b739cec0ff21b777894d6b411a` |
 | `SELECT @@VERSION` | Microsoft SQL Azure (RTM) - 12.0.2000.8, built 8 December 2026 |
 | Client | Microsoft.Data.SqlClient 6.1.8 on .NET SDK 10.0.405 |
