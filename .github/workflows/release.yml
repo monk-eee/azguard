@@ -357,6 +357,9 @@ jobs:
         with:
           name: release-notes
           path: release-notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: image-candidate
       - working-directory: dist
         run: sha256sum --check SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
