@@ -41,7 +41,8 @@ pub(crate) async fn authenticate_bearer(
     authenticate_token(state, headers, token.trim()).await
 }
 
-/// Validates an access token already taken out of the `Authorization` header.
+/// Validates an access token already taken out of the `Authorization` header. Any audience
+/// passes, so callers that belong to one service must check `aud` themselves.
 pub(crate) async fn authenticate_token(
     state: &HttpState,
     headers: &HeaderMap,
@@ -96,7 +97,7 @@ pub(crate) async fn authenticate_token(
     Ok(claims)
 }
 
-fn unauthorized_bearer(message: &str) -> Response<Body> {
+pub(crate) fn unauthorized_bearer(message: &str) -> Response<Body> {
     let mut resp = json_response(
         StatusCode::UNAUTHORIZED,
         &json!({

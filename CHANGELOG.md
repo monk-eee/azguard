@@ -4,10 +4,38 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- **Graph routes accept only tokens for Microsoft Graph or for Azguard itself.**
+  This can break apps that call `--graph-shim` routes such as `/v1.0/me` with
+  another token. Before, a token for Key Vault or any other service could list
+  the directory. Now it gets 401. Ask for `https://graph.microsoft.com/.default`
+  instead. When a person signs in, register Microsoft Graph in the seed and ask
+  for a scope such as `https://graph.microsoft.com/User.Read`:
+
+  ```toml
+  [[apps]]
+  tenant = "contoso-local"
+  client_id = "00000003-0000-0000-c000-000000000000"
+  display_name = "Microsoft Graph"
+  identifier_uris = ["https://graph.microsoft.com"]
+  ```
+
+- **Only client credentials accepts `client_assertion`.** The authorization code,
+  refresh token, device code and on-behalf-of grants used to ignore it, so even
+  an invalid one passed. They now return 401 with `AADSTS700027`. Use a client
+  secret for them.
+
+### Upgrading
+
+- **Copy your data directory first if you may need to go back.** This version
+  upgrades the directory you pass to `--location`, and older versions of Azguard
+  then refuse to open it. `--in-memory` isn't affected.
+
 ### Added
 
 - **Azure SQL Database sign-in ([ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md)):** Microsoft's Azure SQL Database container can use Azguard as its Entra tenant. See [Use with Azure SQL](README.md#use-with-azure-sql).
-- **Certificate sign-in:** apps can register `certificates` in the seed or through `POST /admin/apps`, and use them instead of a client secret.
+- **Certificate sign-in:** apps can register `certificates` in the seed or through `POST /admin/apps`, and use them instead of a client secret, for client credentials only.
 - **WS-Federation metadata** at `/{tenant}/FederationMetadata/2007-06/FederationMetadata.xml`.
 - **Graph lookups by tenant:** `/v1.0/{tenant}/users`, `groups`, `applications` and `servicePrincipals`, with exact `eq` filters and `$select`.
 
@@ -17,6 +45,9 @@ All notable changes to Azguard are documented in this file.
 - Managed identity tokens follow the registered resource's `access_token_version`. They were always v2.0 before.
 - `/oauth2/token` returns `expires_in` as a string for client credentials, and adds `expires_on`, `not_before` and `resource`, as Entra's v1.0 endpoint does.
 - Graph `$filter` on groups, applications and service principals is applied instead of ignored. An unsupported filter returns 400.
+- An `eq` filter on Graph users matches the whole value, ignoring case. `displayName eq 'Ali'` no longer finds "Alice". Use `startswith(displayName,'Ali')` for that.
+- An `eq` filter on a field Azguard can't filter by returns 400 and lists the fields you can use. This covers users, groups, applications and service principals.
+- `/admin/tokens/mint` and `azguard token mint` issue v1.0 tokens for Azure SQL with the audience `https://database.windows.net/`. An explicit `version` in the request still wins.
 
 ## [0.2.1] - 2026-12-23
 

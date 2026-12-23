@@ -37,6 +37,11 @@ pub fn is_azure_sql(resource: &str) -> bool {
             .eq_ignore_ascii_case(AZURE_SQL_AUDIENCE.trim_end_matches('/'))
 }
 
+/// Microsoft Graph's application ID in every Entra tenant.
+pub const GRAPH_APP_ID: &str = "00000003-0000-0000-c000-000000000000";
+/// Microsoft Graph's address, which Entra also uses as a token audience.
+pub const GRAPH_AUDIENCE: &str = "https://graph.microsoft.com";
+
 /// Entra v1.0 token response (`POST /{tenant}/oauth2/token`), which sends numbers as strings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V1TokenResponse {

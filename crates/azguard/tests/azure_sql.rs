@@ -4,10 +4,13 @@
 
 use azguard::seed::apply_seed_str;
 use azguard::store::{GUARD_SCHEMA, GuardStore};
+use azguard::store_grants::NewAuthCode;
 use azguard::{ServerOptions, start_server};
 use azguard_oidc::claims::{EntraClaims, verify_rs256_jwt};
 use azguard_oidc::keys::{JwksDocument, RsaSigningKey};
-use azguard_oidc::oauth::{JWT_BEARER_CLIENT_ASSERTION_TYPE, OBO_GRANT_TYPE};
+use azguard_oidc::oauth::{
+    DEVICE_CODE_GRANT_TYPE, JWT_BEARER_CLIENT_ASSERTION_TYPE, OBO_GRANT_TYPE,
+};
 use azuniverse_clock::{Clock, TestClock};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults, exec};
@@ -110,6 +113,7 @@ struct DummyCli {
 
 struct Lab {
     addr: SocketAddr,
+    admin: SocketAddr,
     store: GuardStore,
     engine_key: RsaSigningKey,
 }
@@ -157,6 +161,7 @@ where
             .expect("seed");
         test(Lab {
             addr: server.http_addr,
+            admin: server.admin_addr,
             store: server.store.clone(),
             engine_key,
         })
@@ -174,12 +179,19 @@ impl Lab {
         headers: &[(&str, &str)],
         body: &str,
     ) -> (u16, String) {
-        let addr = self.addr;
+        let addr = if path.starts_with("/admin/") {
+            self.admin
+        } else {
+            self.addr
+        };
         let mut stream = TcpStream::connect(addr).await.expect("connect");
         let mut request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+            "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
             body.len()
         );
+        if !headers.iter().any(|(name, _)| *name == "Host") {
+            request.push_str(&format!("Host: {addr}\r\n"));
+        }
         for (name, value) in headers {
             request.push_str(&format!("{name}: {value}\r\n"));
         }
@@ -209,6 +221,12 @@ impl Lab {
         verify_rs256_jwt(token, &keys).expect("verify").1
     }
 
+    async fn mint(&self, request: Value) -> Value {
+        let json = [("Content-Type", "application/json")];
+        self.json("POST", "/admin/tokens/mint", &json, &request.to_string())
+            .await
+    }
+
     /// The assertion a real engine sends: string timestamps, and `x5t` as the only key hint.
     fn engine_claims(&self) -> Value {
         json!({
@@ -226,8 +244,9 @@ impl Lab {
 
     async fn engine_sign_in(&self, assertion: &str) -> (u16, String) {
         let form = format!(
-            "grant_type=client_credentials&client_id={SQL_ENGINE}&resource=https%3A%2F%2Fidentity.fstop.internal\
-             &client_assertion_type={JWT_BEARER_CLIENT_ASSERTION_TYPE}&client_assertion={assertion}"
+            "grant_type=client_credentials&client_id={SQL_ENGINE}&resource=http%3A%2F%2F{}\
+             &client_assertion_type={JWT_BEARER_CLIENT_ASSERTION_TYPE}&client_assertion={assertion}",
+            self.addr
         );
         let path = format!("/{}/oauth2/token", TID.to_uppercase());
         self.send("POST", &path, &[FORM], &form).await
@@ -535,6 +554,267 @@ fn graph_answers_the_lookups_behind_create_user() {
         assert_eq!(lab.send("GET", &userinfo, &raw, "").await.0, 401);
         let path = format!("/v1.0/{TID}/users");
         assert_eq!(lab.send("GET", &path, &[], "").await.0, 401);
+    });
+}
+
+/// Every Graph route, by method.
+const GRAPH_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/v1.0/me"),
+    ("GET", "/v1.0/organization"),
+    ("GET", "/v1.0/users"),
+    ("GET", "/v1.0/users/5a1e0000-0000-4000-8000-0000000000d2"),
+    (
+        "GET",
+        "/v1.0/users/5a1e0000-0000-4000-8000-0000000000d2/memberOf",
+    ),
+    (
+        "GET",
+        "/v1.0/users/5a1e0000-0000-4000-8000-0000000000d2/transitiveMemberOf",
+    ),
+    (
+        "POST",
+        "/v1.0/users/5a1e0000-0000-4000-8000-0000000000d2/checkMemberGroups",
+    ),
+    ("GET", "/v1.0/groups"),
+    ("GET", "/v1.0/groups/grp-dba"),
+    ("GET", "/v1.0/groups/grp-dba/members"),
+    ("GET", "/v1.0/applications"),
+    ("GET", "/v1.0/servicePrincipals"),
+    ("GET", "/v1.0/contoso.local/users"),
+    ("GET", "/v1.0/contoso.local/groups/"),
+];
+
+#[test]
+fn graph_takes_only_tokens_for_graph_or_for_azguard_itself() {
+    run(|lab| async move {
+        let body = r#"{"groupIds":["grp-dba"]}"#;
+        let bearer = |token: &Value| {
+            let token = token["access_token"].as_str().expect("token");
+            format!("Bearer {token}")
+        };
+        let own = format!("http://{}", lab.addr);
+        for audience in [
+            "https://graph.microsoft.com",
+            "https://graph.microsoft.com/",
+            "HTTPS://Graph.Microsoft.com",
+            "00000003-0000-0000-C000-000000000000",
+            &own,
+            &format!("{}/", own.to_uppercase()),
+        ] {
+            let token = lab
+                .mint(json!({ "audience": audience, "oid": DBA_OID }))
+                .await;
+            let auth = bearer(&token);
+            for (method, path) in GRAPH_ROUTES {
+                let headers = [("Authorization", auth.as_str())];
+                let (status, reply) = lab.send(method, path, &headers, body).await;
+                assert_eq!(status, 200, "{audience} {path}: {reply}");
+            }
+        }
+
+        for audience in [
+            "https://vault.azure.net",
+            SQL_AUDIENCE,
+            VAULT,
+            WRITER,
+            "https://graph.microsoft.com.example",
+            "http://identity.example.internal",
+        ] {
+            let token = lab
+                .mint(json!({ "audience": audience, "oid": DBA_OID }))
+                .await;
+            let auth = bearer(&token);
+            let headers = [("Authorization", auth.as_str())];
+            for (method, path) in GRAPH_ROUTES {
+                let (status, reply) = lab.send(method, path, &headers, body).await;
+                assert_eq!(status, 401, "{audience} {path}: {reply}");
+                assert!(reply.contains("Invalid audience"), "{reply}");
+            }
+            // UserInfo takes any audience, as before.
+            let userinfo = format!("/{TID}/oidc/userinfo");
+            assert_eq!(lab.send("GET", &userinfo, &headers, "").await.0, 200);
+        }
+
+        // Naming a public service in `Host` doesn't make its tokens Azguard's own.
+        let vault = lab
+            .mint(json!({ "audience": "http://vault.azure.net" }))
+            .await;
+        let auth = bearer(&vault);
+        let headers = [
+            ("Authorization", auth.as_str()),
+            ("Host", "vault.azure.net"),
+        ];
+        assert_eq!(lab.send("GET", "/v1.0/users", &headers, "").await.0, 403);
+
+        // Azguard's address is both the name in the request and the configured URL.
+        for audience in ["http://identity.example.internal", own.as_str()] {
+            let auth = bearer(&lab.mint(json!({ "audience": audience })).await);
+            let headers = [
+                ("Authorization", auth.as_str()),
+                ("Host", "identity.example.internal"),
+            ];
+            let (status, reply) = lab.send("GET", "/v1.0/users", &headers, "").await;
+            assert_eq!(status, 200, "{audience}: {reply}");
+        }
+    });
+}
+
+#[test]
+fn graph_takes_tokens_for_an_app_registered_with_its_address() {
+    run(|lab| async move {
+        const DIRECTORY: &str = "5a1e0000-0000-4000-8000-0000000000c9";
+        let own = format!("http://{}", lab.addr);
+        let app = json!({
+            "client_id": DIRECTORY,
+            "display_name": "directory",
+            "identifier_uris": ["https://graph.microsoft.com/", own],
+        });
+        let json = [("Content-Type", "application/json")];
+        let (status, reply) = lab
+            .send("POST", "/admin/apps", &json, &app.to_string())
+            .await;
+        assert_eq!(status, 201, "{reply}");
+        for resource in ["https://graph.microsoft.com", &own] {
+            let form = format!(
+                "grant_type=client_credentials&client_id={WRITER}\
+                 &client_secret=writer-test-secret&scope={resource}/.default"
+            );
+            let path = format!("/{TID}/oauth2/v2.0/token");
+            let token = lab.json("POST", &path, &[FORM], &form).await;
+            assert_eq!(lab.claims(&token).await.aud, DIRECTORY);
+            let token = token["access_token"].as_str().expect("token");
+            let (status, reply) = lab
+                .send("GET", "/v1.0/users", &[("Authorization", token)], "")
+                .await;
+            assert_eq!(status, 200, "{resource}: {reply}");
+        }
+    });
+}
+
+#[test]
+fn eq_filters_match_whole_values_and_refuse_unknown_fields() {
+    run(|lab| async move {
+        let token = lab.directory_token().await;
+        let raw = [("Authorization", token.as_str())];
+        for (filter, rows) in [
+            ("displayName%20eq%20'Local'", 0),
+            ("displayName%20eq%20'local%20dba'", 1),
+            ("startswith(displayName,'Local')", 1),
+            ("displayName%20eq%20'x%20foo%20eq%20y'", 0),
+        ] {
+            let path = format!("/v1.0/users?$filter={filter}");
+            let page = lab.json("GET", &path, &raw, "").await;
+            assert_eq!(
+                page["value"].as_array().expect("rows").len(),
+                rows,
+                "{path}"
+            );
+        }
+        for collection in ["users", "groups", "applications", "servicePrincipals"] {
+            for filter in [
+                "onPremisesSamAccountName%20eq%20'dba'",
+                "(accountEnabled%20eq%20true)",
+                "displayName%20eq%20'a'%20and%20nickname%20eq%20'b'",
+            ] {
+                let path = format!("/v1.0/{collection}?$filter={filter}");
+                let (status, reply) = lab.send("GET", &path, &raw, "").await;
+                assert_eq!(status, 400, "{path}: {reply}");
+                assert!(reply.contains("Request_BadRequest"), "{reply}");
+                assert!(reply.contains("displayName"), "{reply}");
+            }
+        }
+    });
+}
+
+#[test]
+fn minted_azure_sql_tokens_default_to_what_the_engine_accepts() {
+    run(|lab| async move {
+        for audience in [
+            "https://database.windows.net",
+            "022907d3-0f1b-48f7-badc-1ba6abab6d66",
+        ] {
+            let minted = lab.mint(json!({ "audience": audience })).await;
+            assert_eq!(minted["aud"], SQL_AUDIENCE);
+            assert_sql_shape(&lab.claims(&minted).await);
+        }
+        for (audience, version, expected) in [
+            (SQL_AUDIENCE, Some(2), "2.0"),
+            ("api://orders", None, "2.0"),
+            ("api://orders", Some(1), "1.0"),
+        ] {
+            let minted = lab
+                .mint(json!({ "audience": audience, "version": version }))
+                .await;
+            let claims = lab.claims(&minted).await;
+            assert_eq!(
+                (claims.aud.as_str(), claims.ver.as_str()),
+                (audience, expected)
+            );
+        }
+    });
+}
+
+#[test]
+fn only_client_credentials_takes_a_client_assertion() {
+    run(|lab| async move {
+        let store = &lab.store;
+        let redirect = "http://127.0.0.1:3000/callback";
+        let code = store
+            .create_auth_code(NewAuthCode {
+                tenant_id: TID.to_owned(),
+                client_id: WRITER.to_owned(),
+                user_oid: DBA_OID.to_owned(),
+                redirect_uri: redirect.to_owned(),
+                scope: "access".to_owned(),
+                nonce: None,
+                code_challenge: None,
+                code_challenge_method: None,
+            })
+            .await
+            .expect("code");
+        let refresh = store
+            .create_refresh_token(TID, WRITER, DBA_OID, "access", 3600)
+            .await
+            .expect("refresh token");
+        let device = store
+            .create_device_code(TID, WRITER, "access")
+            .await
+            .expect("device code");
+        store
+            .resolve_device_code(&device.user_code, Some(DBA_OID))
+            .await
+            .expect("approve");
+        let user = lab
+            .mint(json!({ "audience": WRITER, "oid": DBA_OID, "upn": "o'dba@contoso.local" }))
+            .await;
+        let user = user["access_token"].as_str().expect("token");
+
+        let path = format!("/{TID}/oauth2/v2.0/token");
+        for grant in [
+            format!("authorization_code&code={code}&redirect_uri={redirect}"),
+            format!("refresh_token&refresh_token={refresh}"),
+            format!(
+                "{DEVICE_CODE_GRANT_TYPE}&device_code={}",
+                device.device_code
+            ),
+            format!(
+                "{OBO_GRANT_TYPE}&requested_token_use=on_behalf_of&scope=api://orders/read\
+                 &assertion={user}"
+            ),
+        ] {
+            let form =
+                format!("client_id={WRITER}&client_secret=writer-test-secret&grant_type={grant}");
+            let signed = format!(
+                "{form}&client_assertion_type={JWT_BEARER_CLIENT_ASSERTION_TYPE}\
+                 &client_assertion=not-a-jwt"
+            );
+            let (status, reply) = lab.send("POST", &path, &[FORM], &signed).await;
+            assert_eq!(status, 401, "{grant}: {reply}");
+            assert!(reply.contains("AADSTS700027"), "{reply}");
+            assert!(reply.contains("grant_type=client_credentials"), "{reply}");
+            // The refusal didn't spend the code or token.
+            lab.json("POST", &path, &[FORM], &form).await;
+        }
     });
 }
 

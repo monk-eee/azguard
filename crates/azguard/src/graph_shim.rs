@@ -2,16 +2,18 @@
 //! groups, applications, service principals, and tenant organization metadata offline.
 //!
 //! Every route enforces RS256 verification against live JWKS, `TestClock` `exp`/`nbf`
-//! checks, and live CAE revocation challenges via [`authenticate_token`].
+//! checks, and live CAE revocation challenges via [`authenticate_token`], and accepts only
+//! tokens issued for Microsoft Graph or for Azguard itself.
 
 use crate::http::{HttpState, internal_error, json_response, resolve_base_url};
-use crate::http_identity::{authenticate_bearer, authenticate_token};
+use crate::http_identity::{authenticate_bearer, authenticate_token, unauthorized_bearer};
 use crate::store::{ApplicationRecord, UserRecord};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Response, StatusCode, header};
 use axum::routing::{MethodRouter, get};
 use azguard_oidc::claims::EntraClaims;
+use azguard_oidc::oauth::{GRAPH_APP_ID, GRAPH_AUDIENCE};
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
@@ -25,7 +27,7 @@ async fn authenticate(
     state: &HttpState,
     headers: &HeaderMap,
 ) -> Result<EntraClaims, Response<Body>> {
-    match headers
+    let claims = match headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
@@ -34,7 +36,48 @@ async fn authenticate(
             authenticate_token(state, headers, token).await
         }
         _ => authenticate_bearer(state, headers).await,
+    }?;
+    if is_for_graph(state, headers, &claims).await? {
+        Ok(claims)
+    } else {
+        Err(unauthorized_bearer(
+            "Access token validation failure. Invalid audience. \
+             Request a token for https://graph.microsoft.com.",
+        ))
     }
+}
+
+/// Whether the token's audience is Microsoft Graph or Azguard's own address, which is what the
+/// Azure SQL engine asks for.
+async fn is_for_graph(
+    state: &HttpState,
+    headers: &HeaderMap,
+    claims: &EntraClaims,
+) -> Result<bool, Response<Body>> {
+    let own = [
+        resolve_base_url(state, headers),
+        state.default_base_url.clone(),
+    ];
+    let names_graph = |uri: &str| {
+        let uri = uri.trim_end_matches('/');
+        own.iter()
+            .map(String::as_str)
+            .chain([GRAPH_AUDIENCE])
+            .any(|known| uri.eq_ignore_ascii_case(known.trim_end_matches('/')))
+    };
+    if claims.aud.eq_ignore_ascii_case(GRAPH_APP_ID) || names_graph(&claims.aud) {
+        return Ok(true);
+    }
+    // An app registered with one of those URIs gets its own client ID as the audience.
+    let apps = state
+        .store
+        .list_applications(&claims.tid)
+        .await
+        .map_err(|_| internal_error())?;
+    Ok(apps.iter().any(|app| {
+        app.client_id.eq_ignore_ascii_case(&claims.aud)
+            && app.identifier_uris.iter().any(|uri| names_graph(uri))
+    }))
 }
 
 /// `GET /v1.0/me` — returns the authenticated seeded persona in Microsoft Graph user shape.
@@ -83,6 +126,16 @@ impl Collection {
             Self::Groups => "groups",
             Self::Applications => "applications",
             Self::ServicePrincipals => "servicePrincipals",
+        }
+    }
+
+    /// Text fields that `eq` can compare.
+    const fn filter_fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Users => &["id", "displayName", "userPrincipalName", "mail"],
+            Self::Groups => &["id", "displayName"],
+            Self::Applications => &["id", "appId", "displayName"],
+            Self::ServicePrincipals => &["id", "appId", "displayName", "servicePrincipalType"],
         }
     }
 }
@@ -136,6 +189,18 @@ async fn graph_list(
         .as_deref()
         .map(str::trim)
         .filter(|f| !f.is_empty());
+    let known = kind.filter_fields();
+    if let Some(field) = filter
+        .into_iter()
+        .flat_map(eq_filter_fields)
+        .find(|field| !known.contains(field))
+    {
+        return bad_request_graph(&format!(
+            "Azguard can't filter {} by '{field}'. Use one of: {}.",
+            kind.name(),
+            known.join(", ")
+        ));
+    }
     let exact = filter.and_then(parse_eq_filter);
     let mut rows: Vec<Value> = match kind {
         Collection::Users => {
@@ -255,6 +320,22 @@ fn parse_eq_filter(raw: &str) -> Option<(String, String)> {
     let named = !field.is_empty() && field.bytes().all(|b| b.is_ascii_alphanumeric());
     (named && !unescaped.contains('\''))
         .then(|| (field.to_owned(), unescaped.replace('\u{0}', "'")))
+}
+
+/// Names every field an OData filter compares with `eq`, ignoring text inside quotes.
+fn eq_filter_fields(raw: &str) -> Vec<&str> {
+    raw.split('\'')
+        .step_by(2)
+        .flat_map(|text| {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            words
+                .windows(2)
+                .filter(|pair| pair[1].eq_ignore_ascii_case("eq"))
+                .filter_map(|pair| pair[0].trim_end_matches(')').rsplit('(').next())
+                .filter(|field| !field.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Unique groups across the tenant's users, with member counts.

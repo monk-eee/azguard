@@ -16,8 +16,6 @@ use ring::signature::{
 };
 use serde_json::Value;
 
-/// Largest certificate accepted, in DER bytes.
-const MAX_CERTIFICATE_BYTES: usize = 8 * 1024;
 /// DER content of the rsaEncryption OID, 1.2.840.113549.1.1.1.
 const RSA_ENCRYPTION_OID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 
@@ -60,9 +58,6 @@ impl ClientCertificate {
         let der = STANDARD
             .decode(compact)
             .map_err(|_| OidcError::InvalidCertificate("not PEM or base64 DER"))?;
-        if der.len() > MAX_CERTIFICATE_BYTES {
-            return Err(OidcError::InvalidCertificate("larger than 8 KiB"));
-        }
         let (n, e) =
             rsa_public_key(&der).ok_or(OidcError::InvalidCertificate("not an RSA certificate"))?;
         if !(256..=1024).contains(&n.len()) {
@@ -180,7 +175,7 @@ fn rsa_public_key(der: &[u8]) -> Option<(&[u8], &[u8])> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::keys::RsaSigningKey;
+    use crate::keys::{RsaSigningKey, wrap_der};
     use serde_json::json;
 
     fn certificate(key: &RsaSigningKey) -> ClientCertificate {
@@ -218,6 +213,27 @@ mod tests {
         ] {
             assert!(ClientCertificate::parse(bad).is_err(), "accepted {bad:.40}");
         }
+    }
+
+    #[test]
+    fn a_large_certificate_works_like_a_small_one() {
+        let key = RsaSigningKey::generate().expect("key");
+        let der = STANDARD
+            .decode(&key.to_jwk(None).x5c[0])
+            .expect("certificate");
+        // Add a 40 KB extensions field, as a certificate with many names has.
+        let (certificate, _) = read_der_tlv(&der, 0x30).expect("certificate");
+        let (tbs, signature) = read_der_tlv(certificate, 0x30).expect("tbs");
+        let padded = [tbs, &wrap_der(0xa3, &[0; 40_000])].concat();
+        let large = wrap_der(0x30, &[&wrap_der(0x30, &padded), signature].concat());
+
+        let large = ClientCertificate::parse(&STANDARD.encode(large)).expect("large certificate");
+        let assertion = sign(
+            &key,
+            &json!({ "alg": "RS256", "x5t": large.x5t() }),
+            &json!({}),
+        );
+        assert!(verify_certificate_assertion(&assertion, &[large]).is_ok());
     }
 
     #[test]
