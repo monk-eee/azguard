@@ -4,6 +4,30 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
+### Fixed
+
+- **A slow or silent HTTPS client no longer holds up the others.** Azguard finished
+  one TLS handshake before it started the next, so a client that connected and sent
+  nothing made every new one wait up to 10 seconds.
+- **Azguard keeps answering when nobody reads its log.** If its log went to a pipe
+  that nobody read, as when a test runner captures the output, Azguard stopped
+  answering once the pipe was full. In our test that took about 230 tokens. Now
+  requests never wait for the log. If the reader is too slow, lines are dropped,
+  errors last, and the log says how many. Lines are written up to 20 ms later, so a
+  killed process can lose the last ones.
+- **A failed start ends even when nobody reads why.** The message used to wait for
+  ever if the pipe was full.
+- **A log file that can't be opened stops the start.** Azguard says why and ends.
+  Before, it ran without a log and didn't mention it.
+- **A normal stop saves writes that are still queued.** Azguard waits up to 5 seconds
+  for them before it ends. Changes that Azguard had confirmed were never at risk.
+
+### Changed
+
+- Uses azuniverse 0.3.6.
+
 ## [0.3.0] - 2026-12-23
 
 Microsoft's Azure SQL Database container can now use Azguard as its Entra tenant.

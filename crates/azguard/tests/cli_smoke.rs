@@ -1,8 +1,11 @@
 //! Real-binary CLI integration tests executing the compiled `azguard` binary end-to-end.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use std::net::TcpListener;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -361,5 +364,145 @@ fn cli_token_keys_and_ca_subcommands() {
     assert!(
         !ca_overwrite.status.success(),
         "ca export must refuse overwriting an existing file"
+    );
+}
+
+#[test]
+fn a_log_that_nobody_reads_stops_neither_answers_nor_shutdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let seed = dir.path().join("seed.toml");
+    std::fs::write(
+        &seed,
+        "[[tenants]]\nid = \"72f988bf-86f1-41af-91ab-2d7cd011db47\"\nname = \"contoso-local\"\n\
+         domain = \"contoso.local\"\n\n[[apps]]\ntenant = \"contoso-local\"\n\
+         client_id = \"88888888-8888-4888-8888-888888888888\"\ndisplay_name = \"noisy\"\n\
+         identifier_uris = [\"api://noisy\"]\nclient_secret = \"synthetic-secret\"\n",
+    )
+    .expect("write seed");
+    let (port, admin_port) = (free_port(), free_port().to_string());
+    let mut child = Command::new(azguard_bin())
+        .args(["--in-memory", "--admin-port", &admin_port, "--seed"])
+        .arg(&seed)
+        .args(["serve", "--port", &port.to_string()])
+        .arg("--shutdown-on-stdin-eof")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn azguard");
+    let ready = || {
+        Command::new(azguard_bin())
+            .args(["--admin-port", &admin_port, "status", "--ready"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    };
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while !ready() {
+        assert!(Instant::now() < deadline, "azguard did not start");
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    // Azguard logs each token it issues. This is several times what a pipe holds.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("timeout");
+    let mut answers = BufReader::new(stream.try_clone().expect("clone"));
+    let form = "grant_type=client_credentials&client_id=88888888-8888-4888-8888-888888888888\
+                &client_secret=synthetic-secret&scope=api%3A%2F%2Fnoisy%2F.default";
+    let request = format!(
+        "POST /contoso.local/oauth2/v2.0/token HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    for number in 1..=2_000 {
+        stream.write_all(request.as_bytes()).expect("send");
+        let (mut line, mut head, mut length) = (String::new(), String::new(), 0);
+        while line != "\r\n" {
+            line.clear();
+            let read = answers.read_line(&mut line);
+            assert!(read.is_ok_and(|read| read > 0), "no answer to {number}");
+            head.push_str(&line);
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().expect("length");
+            }
+        }
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        answers.read_exact(&mut vec![0; length]).expect("body");
+    }
+    assert!(ready());
+
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "azguard did not stop");
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success());
+}
+
+#[test]
+fn a_log_file_that_cannot_be_opened_stops_the_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = Command::new(azguard_bin())
+        .args(["--in-memory", "--admin-port", "0", "--log-file"])
+        .arg(dir.path().join("missing").join("azguard.log"))
+        .args(["serve", "--port", "0", "--shutdown-on-stdin-eof"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run azguard");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{message}");
+    assert!(
+        message.contains("could not open the log file: ") && message.contains("os error"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_failed_start_ends_even_when_nobody_reads_why() {
+    let (unread, mut pipe) = std::io::pipe().expect("pipe");
+    let stderr = pipe.try_clone().expect("clone");
+    // Byte by byte, so that not even a short message fits any more.
+    let written = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&written);
+    thread::spawn(move || {
+        while pipe.write_all(b"x").is_ok() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let mut before = usize::MAX;
+    while before != written.load(Ordering::SeqCst) || before == 0 {
+        before = written.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    let taken = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = taken.local_addr().expect("address").port().to_string();
+    let mut child = Command::new(azguard_bin())
+        .args(["--in-memory", "--admin-port", "0", "serve", "--port", &port])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .expect("spawn azguard");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    drop(unread);
+    assert_eq!(
+        status.expect("the failed start did not end").code(),
+        Some(1)
     );
 }
