@@ -28,6 +28,7 @@ const SQL_ENGINE: &str = "5a1e0000-0000-4000-8000-0000000000e1";
 const WRITER: &str = "5a1e0000-0000-4000-8000-0000000000a1";
 const WRITER_OID: &str = "5a1e0000-0000-4000-8000-0000000000a2";
 const VAULT: &str = "cfa8b339-82a2-471a-a3c9-0fc0be7a4093";
+const ORDERS: &str = "5a1e0000-0000-4000-8000-0000000000b9";
 const DBA_OID: &str = "5a1e0000-0000-4000-8000-0000000000d2";
 const SQL_AUDIENCE: &str = "https://database.windows.net/";
 const FORM: (&str, &str) = ("Content-Type", "application/x-www-form-urlencoded");
@@ -73,6 +74,12 @@ display_name = "vault"
 identifier_uris = ["https://vault.azure.net"]
 access_token_version = 1
 
+[[apps]]
+tenant = "contoso-local"
+client_id = "{ORDERS}"
+display_name = "orders"
+identifier_uris = ["api://orders"]
+
 [[users]]
 tenant = "contoso-local"
 oid = "{DBA_OID}"
@@ -85,6 +92,12 @@ tenant = "contoso-local"
 resource = "app-writer"
 principal = "o'dba@contoso.local"
 roles = ["Orders.Read"]
+
+[[assignments]]
+tenant = "contoso-local"
+resource = "orders"
+principal = "o'dba@contoso.local"
+roles = ["Orders.Approve"]
 "#
     )
 }
@@ -362,6 +375,34 @@ fn every_grant_issues_the_tokens_azure_sql_expects() {
         let path = format!("{mi}https://unknown.example");
         let unknown = lab.claims(&lab.json("GET", &path, &imds, "").await).await;
         assert_eq!(unknown.ver, "2.0");
+    });
+}
+
+#[test]
+fn asking_for_azure_sql_as_well_leaves_the_other_apis_token_alone() {
+    run(|lab| async move {
+        let sql = "https://database.windows.net//user_impersonation";
+        for scope in [
+            "api://orders/read".to_owned(),
+            format!("api://orders/read {sql}"),
+            format!("{sql} api://orders/read"),
+        ] {
+            let refresh = lab
+                .store
+                .create_refresh_token(TID, WRITER, DBA_OID, &scope, 3600)
+                .await
+                .expect("refresh token");
+            let form =
+                format!("grant_type=refresh_token&client_id={WRITER}&refresh_token={refresh}");
+            let path = format!("/{TID}/oauth2/v2.0/token");
+            let token = lab.json("POST", &path, &[FORM], &form).await;
+            let claims = lab.claims(&token).await;
+            assert_eq!(claims.aud, "api://orders", "{scope}");
+            assert_eq!(claims.ver, "2.0", "{scope}");
+            assert!(claims.iss.ends_with("/v2.0"), "{scope}");
+            assert_eq!(claims.roles, ["Orders.Approve"], "{scope}");
+            assert_eq!(claims.scp.as_deref(), Some("read"), "{scope}");
+        }
     });
 }
 

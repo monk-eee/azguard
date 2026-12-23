@@ -602,6 +602,7 @@ async fn resolve_user_target(
     let mut resource_client_id = caller.client_id.clone();
     let mut aud = caller.client_id.clone();
     let mut version = TokenVersion::V2;
+    let mut api_selected = false;
     let mut delegated = Vec::new();
 
     for &sc in scopes {
@@ -609,21 +610,34 @@ async fn resolve_user_target(
             continue;
         }
         if let Some((prefix, perm)) = sc.rsplit_once('/') {
-            if let Ok(Some(res_app)) = state
+            let registered = state
                 .store
                 .find_application(&tenant.tenant_id, prefix)
                 .await
-            {
+                .ok()
+                .flatten();
+            if is_azure_sql(prefix) {
+                // A token has one audience, and another requested API keeps it.
+                if api_selected {
+                    continue;
+                }
+                resource_client_id =
+                    registered.map_or_else(|| AZURE_SQL_APP_ID.to_owned(), |app| app.client_id);
+                (aud, version) = resource_token_shape(prefix, aud, version);
+            } else if let Some(res_app) = registered {
+                if version == TokenVersion::V1 {
+                    // Azure SQL came first: drop its audience, version and permissions.
+                    version = TokenVersion::V2;
+                    delegated.clear();
+                }
+                api_selected = true;
                 resource_client_id = res_app.client_id.clone();
                 aud = if prefix.starts_with("api://") {
                     prefix.to_owned()
                 } else {
                     res_app.client_id
                 };
-            } else if is_azure_sql(prefix) {
-                AZURE_SQL_APP_ID.clone_into(&mut resource_client_id);
             }
-            (aud, version) = resource_token_shape(prefix, aud, version);
             if perm != ".default" && !perm.is_empty() {
                 delegated.push(perm.to_owned());
             }

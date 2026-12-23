@@ -27,7 +27,8 @@ accepts Azguard identities, but only with a proxy supplying what Azguard lacked:
 2. Treat Azure SQL as a known resource, by app ID `022907d3-0f1b-48f7-badc-1ba6abab6d66`
    or by URL, whether or not it is registered. Every grant and managed identity issues
    v1.0 tokens with the audience `https://database.windows.net/`. **Other resources
-   keep their current audience**, because the other `az*` emulators rely on it.
+   keep their current audience**, because the other `az*` emulators rely on it. A
+   sign-in that asks for Azure SQL and another registered API gets that API's token.
 3. Honour a registered resource's `access_token_version` in managed identity tokens.
 4. Return Entra's v1.0 response from `/oauth2/token` for client credentials: numbers as
    strings, plus `expires_on`, `not_before` and `resource`.
