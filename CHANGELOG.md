@@ -24,7 +24,8 @@ the next run of that command.
 
 **If you see "other users of this computer can add and rename files in ...",** run the
 command in that warning, or move the data to your user folder. Until then, someone could
-put their own files there.
+put their own files there. In the default log format, the command has extra
+backslashes. To copy it, start with `--log-format text`, or use the command below.
 
 **To protect a data folder now, before you update,** stop Azguard and run one of these.
 Other accounts then lose access, except administrators, the system and, on Windows,
