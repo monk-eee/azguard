@@ -4,6 +4,8 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
 ### Security
 
 **Keys, the database and token files are now private to you.** You are affected only if
@@ -106,8 +108,8 @@ the certificate.
     `DELETE /admin/keys/<kid>` removes one. If there are 50 or more, Azguard mentions it
     when it starts.
 - **Key rotation no longer holds up sign-ins.** While Azguard made a new signing key,
-  every sign-in waited until it was done. In our tests an app's sign-in then took 110 ms
-  or more; now it takes about 5 ms. Listing the directory holds up sign-ins less too.
+  every sign-in waited until it was done. In our tests an app's sign-in then took about
+  90 ms or more; now it takes about 2 ms. Listing the directory holds up sign-ins less too.
   There is a cost on Linux: when 4 to 16 people sign in at the same moment, Azguard
   handled 3 to 15% fewer sign-ins per second in our tests, and a typical one took up to
   about 2 ms longer. We don't know the cause yet and are looking for it.
@@ -123,7 +125,7 @@ the certificate.
   Use `signing_key_until` with the token's expiry, and `rotate_signing_key`. `RefreshOutcome` has a new variant,
   `SessionRevoked`, so a `match` that lists every variant needs one more arm. It's now
   `#[non_exhaustive]`: add a `_` arm.
-- Uses azuniverse 0.3.7.
+- Uses azuniverse 0.3.9.
 
 ## [0.3.1] - 2026-12-24
 
