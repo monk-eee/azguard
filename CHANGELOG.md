@@ -23,10 +23,14 @@ shows the command that stops them. Token files written with
 the next run of that command. Others can still read a certificate from
 `azguard ca export`, but no longer change it.
 
-**If you see "other users of this computer can add and rename files in ...",** run the
-command in that warning, or move the data to your user folder. Until then, someone could
-put their own files there. In the default log format, the command has extra
-backslashes. To copy it, start with `--log-format text`, or use the command below.
+**If you see "other users of this computer can add and rename files in ...",** stop Azguard
+and run the command in that warning. In the default log format, the command has extra
+backslashes. To copy it, start with `--log-format text`, or use the command below. On
+Windows you can instead copy the folder into your user profile, use the copy and delete
+the old one. Don't move it, because a moved folder keeps its old permissions. If you don't
+trust the other users, start with a new, empty data folder there instead, because a copy
+keeps anything they changed. Until you have done one of these, someone could put their own
+files in the old folder.
 
 **To protect a data folder now, before you update,** stop Azguard and run one of these.
 Other accounts then lose access, except administrators, the system and, on Windows,
