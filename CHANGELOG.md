@@ -16,7 +16,9 @@ outside your own user folder, for example on `D:`.
   secrets, but not change it.
 
 The next start tightens existing files, the database's `-wal` and `-shm` files included.
-If it can't, a warning names the file and the reason. Token files written with
+If it can't, a warning names the file and the reason. A new data folder on Windows is
+private too. One that exists stays as it is, but if others can add files to it, a warning
+shows the command that stops them. Token files written with
 `azguard token federated --out` are private from now on too. An older one is replaced by
 the next run of that command.
 

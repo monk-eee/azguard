@@ -1,6 +1,6 @@
 //! Certificate preparation over `azuniverse-tls`.
 
-use azuniverse_runtime::{keep_private_or_warn, prepare_data_dir, write_public_file};
+use azuniverse_runtime::{create_private_temp_dir, prepare_data_dir, write_public_file};
 use azuniverse_tls::{PreparedTls, Settings};
 use ohno::{AppError, IntoAppError as _};
 use std::net::IpAddr;
@@ -41,8 +41,8 @@ pub fn prepare_tls(
             (dir.to_path_buf(), None)
         }
         None => {
-            let tmp = TempDir::new().into_app_err("failed to create ephemeral TLS directory")?;
-            keep_private_or_warn(tmp.path());
+            let tmp = create_private_temp_dir("azguard-")
+                .into_app_err("failed to create ephemeral TLS directory")?;
             let canonical = std::fs::canonicalize(tmp.path())
                 .into_app_err("failed to canonicalize ephemeral TLS directory")?;
             (canonical, Some(tmp))
