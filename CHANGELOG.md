@@ -20,7 +20,8 @@ If it can't, a warning names the file and the reason. A new data folder on Windo
 private too. One that exists stays as it is, but if others can add files to it, a warning
 shows the command that stops them. Token files written with
 `azguard token federated --out` are private from now on too. An older one is replaced by
-the next run of that command.
+the next run of that command. Others can still read a certificate from
+`azguard ca export`, but no longer change it.
 
 **If you see "other users of this computer can add and rename files in ...",** run the
 command in that warning, or move the data to your user folder. Until then, someone could

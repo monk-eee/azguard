@@ -2,7 +2,7 @@
 
 use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
-use azuniverse_runtime::{prepare_data_dir, write_private_file};
+use azuniverse_runtime::{prepare_data_dir, write_private_file, write_public_file};
 use ohno::{AppError, IntoAppError as _};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -203,7 +203,8 @@ pub fn run_ca_export(location: Option<&Path>, format: &str, output: &Path) -> Re
             .into_app_err("failed to create parent directory for CA export")?;
     }
 
-    let mut file = OpenOptions::new()
+    // Claims the name, so that an existing file is never replaced.
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(output)
@@ -217,8 +218,13 @@ pub fn run_ca_export(location: Option<&Path>, format: &str, output: &Path) -> Re
                 ohno::app_err!("failed to create {}: {err}", output.display())
             }
         })?;
-    file.write_all(public_only.as_bytes())
-        .into_app_err("failed to write exported CA certificate")?;
+    if let Err(error) = write_public_file(output, public_only.as_bytes()) {
+        let _ = fs::remove_file(output);
+        return Err(ohno::app_err!(
+            "failed to write {}: {error}",
+            output.display()
+        ));
+    }
     println!("exported public CA certificate to {}", output.display());
     Ok(())
 }

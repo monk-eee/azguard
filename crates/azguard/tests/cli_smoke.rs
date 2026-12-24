@@ -19,14 +19,14 @@ fn free_port() -> u16 {
     listener.local_addr().expect("local_addr").port()
 }
 
-/// Gives `path` the permissions of something new on a second drive, or of umask 022.
+/// Lets others change `path`, as on a second drive, or gives it the permissions of umask 022.
 #[cfg(windows)]
 fn open_up(path: &Path) {
     let inherit = if path.is_dir() { "(OI)(CI)" } else { "" };
     let status = Command::new("icacls")
         .arg(path)
         .arg("/grant")
-        .arg(format!("*S-1-5-32-545:{inherit}RX"))
+        .arg(format!("*S-1-5-32-545:{inherit}M"))
         .stdout(Stdio::null())
         .status();
     assert!(status.expect("icacls").success());
@@ -40,9 +40,9 @@ fn open_up(path: &Path) {
     std::fs::set_permissions(path, mode).expect("open up");
 }
 
-/// Whether all local users can open `file`; `icacls` saves them as `BU`.
+/// `icacls` saves all local users as `BU`, and the right to read as `FR`.
 #[cfg(windows)]
-fn open_to_others(file: &Path) -> bool {
+fn permissions(file: &Path) -> String {
     let folder = tempfile::tempdir().expect("tempdir");
     let saved = folder.path().join("saved");
     let status = Command::new("icacls")
@@ -57,7 +57,19 @@ fn open_to_others(file: &Path) -> bool {
         .map(char::from)
         .collect();
     assert!(text.contains("D:"), "{text}");
-    text.contains(";;;BU)")
+    text
+}
+
+#[cfg(windows)]
+fn open_to_others(file: &Path) -> bool {
+    permissions(file).contains(";;;BU)")
+}
+
+#[cfg(windows)]
+fn changed_by_others(file: &Path) -> bool {
+    permissions(file)
+        .replace(";;FR;;;BU)", "")
+        .contains(";;;BU)")
 }
 
 #[cfg(unix)]
@@ -65,6 +77,13 @@ fn open_to_others(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     let metadata = std::fs::metadata(file).expect("metadata");
     metadata.permissions().mode() & 0o077 != 0
+}
+
+#[cfg(unix)]
+fn changed_by_others(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    let metadata = std::fs::metadata(file).expect("metadata");
+    metadata.permissions().mode() & 0o022 != 0
 }
 
 #[test]
@@ -331,7 +350,7 @@ fn cli_token_keys_and_ca_subcommands() {
         None
     };
 
-    let ca_dest = tmp.path().join("exported-ca.pem");
+    let ca_dest = shared.join("exported-ca.pem");
     let ca_out = if ready {
         Some(
             Command::new(azguard_bin())
@@ -424,6 +443,7 @@ fn cli_token_keys_and_ca_subcommands() {
     let ca_pem = std::fs::read_to_string(&ca_dest).expect("read exported ca");
     assert!(ca_pem.contains("-----BEGIN CERTIFICATE-----"));
     assert!(!ca_pem.contains("PRIVATE KEY"));
+    assert!(!changed_by_others(&ca_dest), "others can replace it");
 
     let ca_overwrite = ca_overwrite.expect("ca_overwrite");
     assert!(
