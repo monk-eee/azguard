@@ -408,7 +408,7 @@ pub async fn managed_identity_token(
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };
-    let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
+    let Ok(Some(signing_key)) = state.store.signing_key_until(exp).await else {
         return internal_error();
     };
     let Ok(minted) = mint_rs256_jwt(&signing_key, &claims) else {

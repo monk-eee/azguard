@@ -2,6 +2,7 @@
 
 use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
+use azuniverse_runtime::{prepare_data_dir, write_private_file, write_public_file};
 use ohno::{AppError, IntoAppError as _};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -9,7 +10,6 @@ use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
-use tempfile::NamedTempFile;
 
 const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ADMIN_RESPONSE_BYTES: usize = 256 * 1024;
@@ -89,7 +89,8 @@ pub fn run_token_mint(admin_addr: SocketAddr, opts: &TokenMintOptions) -> Result
 }
 
 /// Mints a signed RS256 OIDC federated assertion via `POST /admin/tokens/mint` and prints it or
-/// writes it atomically to `--out` for `AZURE_FEDERATED_TOKEN_FILE`.
+/// writes it atomically to `--out` for `AZURE_FEDERATED_TOKEN_FILE`. Only the current user can
+/// open that file.
 ///
 /// # Errors
 ///
@@ -202,7 +203,8 @@ pub fn run_ca_export(location: Option<&Path>, format: &str, output: &Path) -> Re
             .into_app_err("failed to create parent directory for CA export")?;
     }
 
-    let mut file = OpenOptions::new()
+    // Claims the name, so that an existing file is never replaced.
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(output)
@@ -216,8 +218,13 @@ pub fn run_ca_export(location: Option<&Path>, format: &str, output: &Path) -> Re
                 ohno::app_err!("failed to create {}: {err}", output.display())
             }
         })?;
-    file.write_all(public_only.as_bytes())
-        .into_app_err("failed to write exported CA certificate")?;
+    if let Err(error) = write_public_file(output, public_only.as_bytes()) {
+        let _ = fs::remove_file(output);
+        return Err(ohno::app_err!(
+            "failed to write {}: {error}",
+            output.display()
+        ));
+    }
     println!("exported public CA certificate to {}", output.display());
     Ok(())
 }
@@ -264,17 +271,13 @@ fn write_atomic_file(dest: &Path, content: &[u8]) -> Result<(), AppError> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .into_app_err("failed to create parent directory for federated token")?;
-    let mut tmp = NamedTempFile::new_in(parent)
-        .into_app_err("failed to create temporary file for atomic token write")?;
-    tmp.write_all(content)
-        .into_app_err("failed to write temporary federated token")?;
-    tmp.as_file()
-        .sync_all()
-        .into_app_err("failed to flush temporary federated token")?;
-    tmp.persist(dest)
-        .map_err(|e| ohno::app_err!("failed to persist {}: {}", dest.display(), e.error))?;
+    // Only for a new folder: this also warns about a shared one, and that may well be `/tmp`.
+    if !parent.is_dir() {
+        prepare_data_dir(parent)
+            .into_app_err("failed to create parent directory for federated token")?;
+    }
+    write_private_file(dest, content)
+        .map_err(|error| ohno::app_err!("failed to write {}: {error}", dest.display()))?;
     Ok(())
 }
 

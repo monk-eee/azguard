@@ -8,6 +8,7 @@ use azuniverse_store::rusqlite::{OptionalExtension as _, params};
 use azuniverse_store::{Location, Migration, Schema, Store, StoreError, StoreOptions};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
 
 /// Default local development tenant GUID (standard Entra GUID shape, local-only).
 pub const DEFAULT_TENANT_ID: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
@@ -250,6 +251,8 @@ pub struct KeyRingEntry {
 pub struct GuardStore {
     pub(crate) store: Store,
     pub(crate) clock: Arc<dyn Clock>,
+    /// When old codes and refresh tokens were last deleted, in seconds.
+    pub(crate) cleaned: Arc<AtomicI64>,
 }
 
 impl GuardStore {
@@ -266,7 +269,11 @@ impl GuardStore {
     ) -> Result<Self, StoreError> {
         let store =
             Store::open_with(location, GUARD_SCHEMA, StoreOptions::default(), spawner).await?;
-        let guard = Self { store, clock };
+        let guard = Self {
+            store,
+            clock,
+            cleaned: Arc::default(),
+        };
         guard.ensure_defaults().await?;
         Ok(guard)
     }
@@ -297,124 +304,10 @@ impl GuardStore {
             .await?;
         }
 
-        let has_active_key = self
-            .store
-            .read(|tx| -> Result<bool, StoreError> {
-                let count: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM signing_keys WHERE state = 'active'",
-                    [],
-                    |r| r.get(0),
-                )?;
-                Ok(count > 0)
-            })
-            .await??;
-        if !has_active_key {
-            let key = azuniverse_runtime::exec::spawn_blocking(RsaSigningKey::generate)
-                .await
-                .map_err(|_| StoreError::Closed)?
-                .map_err(|_| StoreError::Closed)?;
-            self.insert_active_key(&key).await?;
+        if !self.has_signing_key().await? {
+            self.rotate_signing_key().await?;
         }
         Ok(())
-    }
-
-    /// Persists `key` as the active signing key and demotes prior active keys to `verify_only`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError`] if SQLite write fails.
-    pub async fn insert_active_key(&self, key: &RsaSigningKey) -> Result<(), StoreError> {
-        let kid = key.kid().to_owned();
-        let der = key.pkcs8_der().to_vec();
-        let now_ms = self.clock.now_millis();
-        self.store
-            .write(move |tx| -> Result<(), StoreError> {
-                tx.execute(
-                    "UPDATE signing_keys SET state = 'verify_only' WHERE state = 'active'",
-                    [],
-                )?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO signing_keys (kid, state, pkcs8_der, created_at_ms, retired_at_ms)
-                     VALUES (?1, 'active', ?2, ?3, NULL)",
-                    params![kid, der, now_ms],
-                )?;
-                Ok(())
-            })
-            .await??;
-        Ok(())
-    }
-
-    /// Generates a new RSA-2048 signing key off the async executor, promotes it to `active`,
-    /// and retains prior keys in `verify_only` state for zero-downtime rotation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError`] if keygen or persistence fails.
-    pub async fn rotate_signing_key(&self) -> Result<RsaSigningKey, StoreError> {
-        let key = azuniverse_runtime::exec::spawn_blocking(RsaSigningKey::generate)
-            .await
-            .map_err(|_| StoreError::Closed)?
-            .map_err(|_| StoreError::Closed)?;
-        self.insert_active_key(&key).await?;
-        Ok(key)
-    }
-
-    /// Loads all active and verify-only RSA keys (active key first).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError`] on SQLite read failure.
-    pub async fn load_keys(&self) -> Result<Vec<KeyRingEntry>, StoreError> {
-        let rows = self
-            .store
-            .read(|tx| -> Result<Vec<(String, String, Vec<u8>)>, StoreError> {
-                let mut stmt = tx.prepare(
-                    "SELECT kid, state, pkcs8_der FROM signing_keys
-                     WHERE state IN ('active', 'verify_only')
-                     ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, created_at_ms DESC",
-                )?;
-                let mapped = stmt.query_map([], |row| {
-                    let kid: String = row.get(0)?;
-                    let state: String = row.get(1)?;
-                    let der: Vec<u8> = row.get(2)?;
-                    Ok((kid, state, der))
-                })?;
-                let mut out = Vec::new();
-                for item in mapped {
-                    out.push(item?);
-                }
-                Ok(out)
-            })
-            .await??;
-
-        let mut keys = Vec::with_capacity(rows.len());
-        for (kid, state, der) in rows {
-            if let Ok(key) = RsaSigningKey::from_pkcs8(der, Some(kid)) {
-                let key_state = if state == "active" {
-                    KeyState::Active
-                } else {
-                    KeyState::VerifyOnly
-                };
-                keys.push(KeyRingEntry {
-                    key,
-                    state: key_state,
-                });
-            }
-        }
-        Ok(keys)
-    }
-
-    /// Returns the currently active signing key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StoreError`] on read failure.
-    pub async fn active_signing_key(&self) -> Result<Option<RsaSigningKey>, StoreError> {
-        let keys = self.load_keys().await?;
-        Ok(keys
-            .into_iter()
-            .find(|k| k.state == KeyState::Active)
-            .map(|k| k.key))
     }
 
     /// Inserts or updates a tenant record idempotently.

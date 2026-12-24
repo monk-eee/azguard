@@ -605,7 +605,7 @@ async fn handle_token(
         roles,
         now_secs(state.clock.as_ref()),
     );
-    let Ok(Some(signing_key)) = state.store.active_signing_key().await else {
+    let Ok(Some(signing_key)) = state.store.signing_key_until(claims.exp).await else {
         return internal_error();
     };
     let Ok(minted) = mint_rs256_jwt(&signing_key, &claims) else {

@@ -12,7 +12,7 @@ key management, persistence schemas, or authentication boundaries.
 
 - Dependencies point strictly downward: `azguard` -> `azguard-oidc` (transport-independent,
   no `axum`/`tokio`) and `azguard` -> `azuniverse-*`.
-- Call published `azuniverse-*` (`=0.3.6`) crates directly (`azuniverse_runtime::boot`,
+- Call published `azuniverse-*` (`=0.3.9`) crates directly (`azuniverse_runtime::boot`,
   `azuniverse_runtime::exec`, `azuniverse_clock`, `azuniverse_store`, `azuniverse_tls`,
   `azuniverse_faults`, `azuniverse_seed`, etc.). Do not build thin wrapper modules around them.
 - Keep `Cargo.toml` on exact published crates.io versions (never git dependencies).

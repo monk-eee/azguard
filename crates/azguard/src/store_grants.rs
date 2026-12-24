@@ -1,15 +1,27 @@
 //! Interactive OAuth 2.0 grant persistence (`auth_codes`, rotating `refresh_tokens`, `device_codes`).
 
 use crate::store::{GuardStore, UserRecord};
+use crate::store_enterprise::revoked_not_before;
 use azguard_oidc::sha256_hex;
 use azuniverse_store::StoreError;
-use azuniverse_store::rusqlite::{OptionalExtension as _, params};
+use azuniverse_store::rusqlite::{OptionalExtension as _, Transaction, params};
+use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 /// Default authorization code lifetime (10 minutes, matching Entra ID).
 pub const AUTH_CODE_TTL_SECS: i64 = 600;
 /// Default device code lifetime (15 minutes, matching Entra ID).
 pub const DEVICE_CODE_TTL_SECS: i64 = 900;
+/// How long a session's refresh tokens are kept after the last of them has expired (1 day).
+///
+/// Until then, one of them may still work. If someone uses a token a second time, it may be
+/// stolen, and all of that session's tokens must stop working. That needs the used ones too.
+/// The extra day allows for corrections of the clock.
+pub const REFRESH_TOKEN_KEEP_SECS: i64 = 86_400;
+/// How long codes are kept after they have expired, used or not. Until then, the answer says
+/// that a code was used or has expired, and the clock can be corrected.
+const CODE_KEEP_SECS: i64 = 86_400;
+const CLEANUP_INTERVAL_SECS: u64 = 3600;
 
 /// Stored authorization code metadata returned on atomic single-use consumption.
 #[derive(Debug, Clone)]
@@ -59,12 +71,24 @@ pub struct RefreshTokenRecord {
     pub new_refresh_token: String,
 }
 
+/// Who a refresh token signs in, and for what.
+#[derive(Debug, Clone)]
+pub struct UserGrant {
+    pub tenant_id: String,
+    pub client_id: String,
+    pub user_oid: String,
+    pub scope: String,
+}
+
 /// Outcome of rotating a refresh token (enforcing family revocation on replay).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum RefreshOutcome {
     Rotated(RefreshTokenRecord),
     NotFound,
     Expired,
+    /// The user or app was revoked after the token was issued.
+    SessionRevoked,
     ReusedAndFamilyRevoked,
 }
 
@@ -92,6 +116,15 @@ pub struct IssuedDeviceCode {
 }
 
 impl GuardStore {
+    fn cleanup_is_due(&self, now: i64) -> bool {
+        let cleaned = self.cleaned.load(Ordering::Relaxed);
+        let due = now.abs_diff(cleaned) >= CLEANUP_INTERVAL_SECS;
+        if due {
+            self.cleaned.store(now, Ordering::Relaxed);
+        }
+        due
+    }
+
     /// Lists all seeded user personas in `tenant_id`.
     ///
     /// # Errors
@@ -125,7 +158,8 @@ impl GuardStore {
             .await?
     }
 
-    /// Creates a new single-use authorization code, persisting only its SHA-256 hash.
+    /// Creates a new single-use authorization code, persisting only its SHA-256 hash. Like
+    /// every new code or refresh token, it may also delete old ones, at most once an hour.
     ///
     /// # Errors
     ///
@@ -137,9 +171,14 @@ impl GuardStore {
             Uuid::new_v4().simple()
         );
         let code_hash = sha256_hex(&raw_code);
-        let expires_at = (self.clock.now_millis() / 1000) + AUTH_CODE_TTL_SECS;
+        let now = self.clock.now_millis() / 1000;
+        let expires_at = now + AUTH_CODE_TTL_SECS;
+        let clean = self.cleanup_is_due(now);
         self.store
             .write(move |tx| -> Result<(), StoreError> {
+                if clean {
+                    delete_old_grants(tx, now)?;
+                }
                 tx.execute(
                     "INSERT INTO auth_codes (
                         code_hash, tenant_id, client_id, user_oid, redirect_uri, scope,
@@ -162,6 +201,95 @@ impl GuardStore {
             })
             .await??;
         Ok(raw_code)
+    }
+
+    /// Looks up an authorization code that can still be redeemed, without using it up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on database failure.
+    pub async fn find_auth_code(
+        &self,
+        raw_code: &str,
+    ) -> Result<Option<AuthCodeRecord>, StoreError> {
+        let code_hash = sha256_hex(raw_code);
+        let now = self.clock.now_millis() / 1000;
+        self.store
+            .read(move |tx| -> Result<Option<AuthCodeRecord>, StoreError> {
+                Ok(tx
+                    .query_row(
+                        "SELECT tenant_id, client_id, user_oid, redirect_uri, scope,
+                                nonce, code_challenge, code_challenge_method, expires_at_secs
+                         FROM auth_codes
+                         WHERE code_hash = ?1 AND consumed_at_secs IS NULL
+                           AND expires_at_secs >= ?2",
+                        params![code_hash, now],
+                        |r| {
+                            Ok(AuthCodeRecord {
+                                tenant_id: r.get(0)?,
+                                client_id: r.get(1)?,
+                                user_oid: r.get(2)?,
+                                redirect_uri: r.get(3)?,
+                                scope: r.get(4)?,
+                                nonce: r.get(5)?,
+                                code_challenge: r.get(6)?,
+                                code_challenge_method: r.get(7)?,
+                                expires_at_secs: r.get(8)?,
+                            })
+                        },
+                    )
+                    .optional()?)
+            })
+            .await?
+    }
+
+    /// Looks up a refresh token that can still be used, without rotating it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on database failure.
+    pub async fn find_refresh_token(
+        &self,
+        raw_token: &str,
+    ) -> Result<Option<UserGrant>, StoreError> {
+        let hash = sha256_hex(raw_token);
+        let now = self.clock.now_millis() / 1000;
+        self.store
+            .read(move |tx| -> Result<Option<UserGrant>, StoreError> {
+                Ok(tx
+                    .query_row(
+                        "SELECT tenant_id, client_id, user_oid, scope FROM refresh_tokens
+                         WHERE token_hash = ?1 AND revoked_at_secs IS NULL
+                           AND expires_at_secs >= ?2",
+                        params![hash, now],
+                        |r| {
+                            Ok(UserGrant {
+                                tenant_id: r.get(0)?,
+                                client_id: r.get(1)?,
+                                user_oid: r.get(2)?,
+                                scope: r.get(3)?,
+                            })
+                        },
+                    )
+                    .optional()?)
+            })
+            .await?
+    }
+
+    /// Looks up the state of a device code, without using it up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on database failure.
+    pub async fn find_device_code(
+        &self,
+        raw_device_code: &str,
+    ) -> Result<DevicePollOutcome, StoreError> {
+        let dc_hash = sha256_hex(raw_device_code);
+        let now = self.clock.now_millis() / 1000;
+        self.store
+            .read(move |tx| device_code_state(tx, &dc_hash, now))
+            .await?
     }
 
     /// Atomically verifies and consumes an authorization code so it can never be replayed.
@@ -243,8 +371,12 @@ impl GuardStore {
         let cid = client_id.to_owned();
         let oid = user_oid.to_owned();
         let sc = scope.to_owned();
+        let clean = self.cleanup_is_due(now);
         self.store
             .write(move |tx| -> Result<(), StoreError> {
+                if clean {
+                    delete_old_grants(tx, now)?;
+                }
                 tx.execute(
                     "INSERT INTO refresh_tokens (
                         token_hash, family_id, tenant_id, client_id, user_oid, scope,
@@ -259,7 +391,8 @@ impl GuardStore {
     }
 
     /// Atomically rotates a refresh token. Replaying an already-rotated/revoked token revokes the
-    /// entire `family_id` and fails closed.
+    /// entire `family_id` and fails closed. A token whose user or app was revoked
+    /// since it was issued is used up without a replacement.
     ///
     /// # Errors
     ///
@@ -339,6 +472,18 @@ impl GuardStore {
                     "UPDATE refresh_tokens SET revoked_at_secs = ?1 WHERE token_hash = ?2",
                     params![now, old_hash],
                 )?;
+                if revoked_not_before(
+                    tx,
+                    &tenant_id,
+                    &user_oid,
+                    Some(&client_id),
+                    "",
+                    issued_at_secs,
+                )?
+                .is_some()
+                {
+                    return Ok(RefreshOutcome::SessionRevoked);
+                }
                 tx.execute(
                     "INSERT INTO refresh_tokens (
                         token_hash, family_id, tenant_id, client_id, user_oid, scope,
@@ -380,13 +525,18 @@ impl GuardStore {
         let dc_hash = sha256_hex(&device_code);
         let raw_hex = Uuid::new_v4().simple().to_string().to_uppercase();
         let user_code = format!("{}-{}", &raw_hex[..4], &raw_hex[4..8]);
-        let expires_at = (self.clock.now_millis() / 1000) + DEVICE_CODE_TTL_SECS;
+        let now = self.clock.now_millis() / 1000;
+        let expires_at = now + DEVICE_CODE_TTL_SECS;
+        let clean = self.cleanup_is_due(now);
         let tid = tenant_id.to_owned();
         let cid = client_id.to_owned();
         let sc = scope.to_owned();
         let uc = user_code.clone();
         self.store
             .write(move |tx| -> Result<(), StoreError> {
+                if clean {
+                    delete_old_grants(tx, now)?;
+                }
                 tx.execute(
                     "INSERT INTO device_codes (
                         device_code_hash, user_code, tenant_id, client_id, scope,
@@ -443,57 +593,76 @@ impl GuardStore {
         let now = self.clock.now_millis() / 1000;
         self.store
             .write(move |tx| -> Result<DevicePollOutcome, StoreError> {
-                type RowTuple = (String, String, String, String, Option<String>, i64);
-                let row: Option<RowTuple> = tx
-                    .query_row(
-                        "SELECT tenant_id, client_id, scope, status, user_oid, expires_at_secs
-                         FROM device_codes WHERE device_code_hash = ?1",
+                let outcome = device_code_state(tx, &dc_hash, now)?;
+                if matches!(
+                    outcome,
+                    DevicePollOutcome::Approved { .. } | DevicePollOutcome::Denied
+                ) {
+                    tx.execute(
+                        "UPDATE device_codes SET status = 'consumed' WHERE device_code_hash = ?1",
                         params![dc_hash],
-                        |r| {
-                            Ok((
-                                r.get(0)?,
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                                r.get(5)?,
-                            ))
-                        },
-                    )
-                    .optional()?;
-                let Some((tenant_id, client_id, scope, status, user_oid, expires_at)) = row else {
-                    return Ok(DevicePollOutcome::NotFound);
-                };
-                if now > expires_at {
-                    return Ok(DevicePollOutcome::Expired);
+                    )?;
                 }
-                match status.as_str() {
-                    "pending" => Ok(DevicePollOutcome::Pending),
-                    "denied" => {
-                        tx.execute(
-                            "UPDATE device_codes SET status = 'consumed' WHERE device_code_hash = ?1",
-                            params![dc_hash],
-                        )?;
-                        Ok(DevicePollOutcome::Denied)
-                    }
-                    "approved" => {
-                        let Some(oid) = user_oid else {
-                            return Ok(DevicePollOutcome::Denied);
-                        };
-                        tx.execute(
-                            "UPDATE device_codes SET status = 'consumed' WHERE device_code_hash = ?1",
-                            params![dc_hash],
-                        )?;
-                        Ok(DevicePollOutcome::Approved {
-                            tenant_id,
-                            client_id,
-                            user_oid: oid,
-                            scope,
-                        })
-                    }
-                    _ => Ok(DevicePollOutcome::NotFound),
-                }
+                Ok(outcome)
             })
             .await?
     }
+}
+
+fn delete_old_grants(tx: &Transaction<'_>, now: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM refresh_tokens WHERE family_id IN (
+            SELECT family_id FROM refresh_tokens
+            GROUP BY family_id HAVING MAX(expires_at_secs) < ?1)",
+        params![now - REFRESH_TOKEN_KEEP_SECS],
+    )?;
+    for delete in [
+        "DELETE FROM auth_codes WHERE expires_at_secs < ?1",
+        "DELETE FROM device_codes WHERE expires_at_secs < ?1",
+    ] {
+        tx.execute(delete, params![now - CODE_KEEP_SECS])?;
+    }
+    Ok(())
+}
+
+fn device_code_state(
+    tx: &Transaction<'_>,
+    dc_hash: &str,
+    now: i64,
+) -> Result<DevicePollOutcome, StoreError> {
+    type RowTuple = (String, String, String, String, Option<String>, i64);
+    let row: Option<RowTuple> = tx
+        .query_row(
+            "SELECT tenant_id, client_id, scope, status, user_oid, expires_at_secs
+             FROM device_codes WHERE device_code_hash = ?1",
+            params![dc_hash],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((tenant_id, client_id, scope, status, user_oid, expires_at)) = row else {
+        return Ok(DevicePollOutcome::NotFound);
+    };
+    if now > expires_at {
+        return Ok(DevicePollOutcome::Expired);
+    }
+    Ok(match (status.as_str(), user_oid) {
+        ("pending", _) => DevicePollOutcome::Pending,
+        ("approved", Some(user_oid)) => DevicePollOutcome::Approved {
+            tenant_id,
+            client_id,
+            user_oid,
+            scope,
+        },
+        ("approved" | "denied", _) => DevicePollOutcome::Denied,
+        _ => DevicePollOutcome::NotFound,
+    })
 }

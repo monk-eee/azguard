@@ -20,6 +20,7 @@ pub mod store;
 pub mod store_directory;
 pub mod store_enterprise;
 pub mod store_grants;
+pub mod store_keys;
 pub mod tls;
 
 use crate::admin_ext::{AdminExtState, admin_ext_router};
@@ -30,17 +31,18 @@ use crate::store::GuardStore;
 use crate::tls::{TlsBundle, prepare_tls};
 use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_runtime::{
-    Admin, AdminAccess, AllowedHost, RuntimeConfig, Shutdown, TlsListener, bind_admin, exec,
-    serve_admin, serve_arty, shutdown_on_signal,
+    Admin, AdminAccess, AllowedHost, HealthRegistry, PanicGuard, RuntimeConfig, Shutdown,
+    TlsListener, bind_admin, exec, serve_admin_guarded, serve_arty_guarded, shutdown_on_signal,
 };
 use azuniverse_store::{DiskLayout, Location};
 use ohno::{AppError, IntoAppError as _};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::SystemTime;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{info, warn};
 
 /// Default Entra OIDC/OAuth2/MI HTTP(S) port in the Azuniverse `10050` block.
 pub const DEFAULT_PORT: u16 = 10050;
@@ -48,6 +50,9 @@ pub const DEFAULT_PORT: u16 = 10050;
 pub const DEFAULT_ADMIN_PORT: u16 = 10051;
 /// Default local Managed Identity secret when `--managed-identity-secret` is omitted.
 pub const DEFAULT_MANAGED_IDENTITY_SECRET: &str = "azguard-local-identity-secret";
+
+/// From here on, a start mentions the old keys that are never deleted automatically.
+const MANY_OLD_KEYS: i64 = 50;
 
 /// Server configuration resolved from CLI flags or programmatic callers.
 pub struct ServerOptions {
@@ -147,7 +152,8 @@ pub async fn start_server(
                     password: password.clone(),
                 },
             };
-            let now = clock.now();
+            // Clients check the certificate with the real time, whatever the test clock says.
+            let now = SystemTime::now();
             let bind_ip = options.runtime.bind;
             let data_dir = options.runtime.location.clone();
             let extra_hosts = options.tls_hosts.clone();
@@ -215,15 +221,27 @@ pub async fn start_server(
 
     let shutdown = Shutdown::new();
 
-    // Serve Entra OIDC/OAuth2/MI router directly on `arty` via `serve_arty`.
+    // A panic ends only its own request. Codes and tokens are used up last, and each change
+    // is one transaction, so nothing is left half done.
+    let panics = PanicGuard::new(|panic| tracing::error!("{panic}"));
+    let health = HealthRegistry::new();
+    health.register(Arc::new(panics.clone()));
+
+    // Serve Entra OIDC/OAuth2/MI router directly on `arty` via `serve_arty_guarded`.
     let http_shutdown = shutdown.clone();
     let http_task = match http_tls {
-        Some(acceptor) => exec::spawn(serve_arty(
+        Some(acceptor) => exec::spawn(serve_arty_guarded(
             TlsListener::new(http_listener, acceptor),
             http_router,
             http_shutdown,
+            panics.clone(),
         )),
-        None => exec::spawn(serve_arty(http_listener, http_router, http_shutdown)),
+        None => exec::spawn(serve_arty_guarded(
+            http_listener,
+            http_router,
+            http_shutdown,
+            panics.clone(),
+        )),
     };
 
     // Bind and serve the Azuniverse admin server on port 10051.
@@ -234,9 +252,21 @@ pub async fn start_server(
         .local_addr()
         .into_app_err("failed to inspect Azguard admin address")?;
 
+    let unknown = store.keys_of_unknown_use().await;
+    let unknown = unknown.into_app_err("failed to count the signing keys")?;
+    if unknown >= MANY_OLD_KEYS {
+        warn!(
+            "{unknown} old signing keys are kept and sent to every client, because an earlier \
+             version of Azguard made them and didn't record how long their tokens are valid. \
+             Delete those you no longer need: GET http://{admin_addr}/admin/keys lists them, \
+             and DELETE http://{admin_addr}/admin/keys/<kid> removes one"
+        );
+    }
+
     let mut admin = Admin::new("azguard", env!("CARGO_PKG_VERSION"))
         .with_access(options.admin_access.clone())
         .with_clock(Arc::clone(&clock))
+        .with_health(health)
         .with_routes(admin_ext_router(AdminExtState {
             store: store.clone(),
             clock: Arc::clone(&clock),
@@ -253,8 +283,9 @@ pub async fn start_server(
     readiness.set_ready(true);
 
     let admin_shutdown = shutdown.clone();
-    let admin_task =
-        exec::spawn(async move { serve_admin(admin_listener, admin, admin_shutdown).await });
+    let admin_task = exec::spawn(async move {
+        serve_admin_guarded(admin_listener, admin, admin_shutdown, panics).await
+    });
 
     let host_reg = match &options.host_admin_url {
         Some(url) => {

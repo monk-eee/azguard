@@ -20,7 +20,6 @@ use azuniverse_runtime::{
 use azuniverse_store::{DiskLayout, inspect, require_directory};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ohno::{AppError, IntoAppError as _};
-use std::error::Error as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -283,10 +282,8 @@ fn run() -> Result<(), AppError> {
             )
             .into_app_err("unsafe bind configuration")?;
             // Someone who asked for a log shouldn't run without one.
-            init_logging(&runtime.log).map_err(|error| {
-                let cause = error.source().map(ToString::to_string);
-                ohno::app_err!("{error}: {}", cause.unwrap_or_default())
-            })?;
+            init_logging(&runtime.log).map_err(|error| ohno::app_err!("{error}"))?;
+
             if !runtime.seismograph_monitor {
                 disable_seismograph_recording();
             }

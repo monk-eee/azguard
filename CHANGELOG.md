@@ -4,6 +4,129 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
+### Security
+
+**Keys, the database and token files are now private to you.** You are affected only if
+other people have an account on the same computer; on Windows, only if the data folder is
+outside your own user folder, for example on `D:`.
+
+- On Windows, those people could read and change everything in such a folder, including
+  the private key of the local certificate authority.
+- On Linux and macOS, they could read the database, with its signing keys and client
+  secrets, but not change it.
+
+The next start tightens existing files, the database's `-wal` and `-shm` files included.
+If it can't, a warning names the file and the reason. A new data folder on Windows is
+private too. One that exists stays as it is, but if others can add files to it, a warning
+shows the command that stops them. Token files written with
+`azguard token federated --out` are private from now on too. An older one is replaced by
+the next run of that command. Others can still read a certificate from
+`azguard ca export`, but no longer change it.
+
+**If you see "other users of this computer can add and rename files in ...",** stop Azguard
+and run the command in that warning. In the default log format, the command has extra
+backslashes. To copy it, start with `--log-format text`, or use the command below. On
+Windows you can instead copy the folder into your user profile, use the copy and delete
+the old one. Don't move it, because a moved folder keeps its old permissions. If you don't
+trust the other users, start with a new, empty data folder there instead, because a copy
+keeps anything they changed. Until you have done one of these, someone could put their own
+files in the old folder.
+
+**To protect a data folder now, before you update,** stop Azguard and run one of these.
+Other accounts then lose access, except administrators, the system and, on Windows,
+accounts that the folder itself names. So don't use it if another user or a container with
+another user ID needs the folder.
+
+- Linux and macOS: `chmod 700 <data folder>`
+- Windows, PowerShell:
+
+  ```powershell
+  icacls "D:\data" /inheritance:r /remove:g "*S-1-1-0" "*S-1-5-11" "*S-1-5-32-545" /grant:r "$env:USERDOMAIN\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+  ```
+
+**If someone you don't trust could already have read the files,** replace what was in
+them:
+
+- Certificate authority: stop Azguard, delete `local-ca.pem` in the data folder and
+  start it again. Remove the old certificate wherever you trusted it, and trust the new
+  one. The old one must go: its key can still sign certificates.
+- Signing key: `azguard keys rotate` makes a new one, but the old one stays valid for
+  checking tokens. So also delete it: `GET /admin/keys` on the admin port lists the keys,
+  and `DELETE /admin/keys/<kid>` removes one. Tokens signed with it stop working. Or start
+  over with `azguard reset --yes`, which deletes the whole database.
+- Client secrets: set new ones, and change them wherever they are real.
+
+**If another user or container reads the database directly on Linux or macOS**, run it as
+the same user from now on. Public certificates stay readable there. On Windows, another
+account can't read the certificate in a new data folder: create the folder first, or copy
+the certificate.
+
+### Fixed
+
+- **An interrupted sign-in can be tried again.** Azguard used up the sign-in code, device
+  code or refresh token first and made the new tokens afterwards. If a request stopped in
+  between, for example because the client disconnected, the code was gone. With a refresh
+  token it was worse: when the app tried again, Azguard took it for a stolen token and
+  signed the person out. Now it uses them up last. If the connection breaks after that,
+  so that only the answer is lost, the person still has to sign in again.
+- **Signing in with a deleted user or app gets a clear answer.** A code or refresh token
+  for one was answered with an internal error (500). Now it's `invalid_grant`, which tells
+  the app to sign in again, and the code or token is used up.
+- **Revoking a person or app also stops refresh tokens from the same second (#36).**
+  Azguard compares whole seconds, so a refresh token issued just before the revocation
+  kept working. An access token from that second still works until it expires.
+- **HTTPS works with a moved test clock.** The certificate got the date of `--test-clock`.
+  With a date far in the future, clients refused it, and Azguard didn't start again with
+  the real time. If Azguard doesn't start after this update because its certificate has
+  the wrong date, delete `local-ca.pem` in the data folder, start Azguard and trust the
+  new certificate.
+- **Old refresh tokens no longer pile up in the database.** Azguard never deleted them.
+  Now it deletes a session's tokens one day after the last of them has expired: 15 days
+  after the last use, with the default lifetime of 14 days. Until then it keeps used
+  tokens too, so that it can still end the session if someone uses a stolen one. If
+  someone signs in while the test clock is far ahead, sessions that have expired by then
+  are deleted, and don't come back when the clock is set back.
+- **Old sign-in codes and device codes no longer pile up either.** Azguard deletes them one
+  day after they have expired, used or not.
+- **Signing in no longer gets slower with every key rotation.** Azguard loaded all signing
+  keys for each sign-in. Now it loads only the one it signs with.
+- **Old signing keys no longer pile up.** Azguard kept every key it had ever used and sent
+  them all to every client. After several hundred rotations the list was too long for
+  Azcipher, Azbus and others that use azuniverse to accept. Now Azguard notes when a key's
+  last token expires and removes the key a day later. Clients still find a key for every
+  token that is valid, also for one from `azguard token mint` with a long lifetime. What
+  you may notice:
+  - After a rotation, the old key leaves the published list, usually about a day after its
+    last token has expired.
+  - A test that checks the signature of a token that expired long ago fails once its key is
+    gone.
+  - If you move the test clock far ahead and back, keys removed in between don't return.
+  - Keys from before this update stay, because Azguard doesn't know what they signed. To
+    remove them, `GET /admin/keys` on the admin port lists them, and
+    `DELETE /admin/keys/<kid>` removes one. If there are 50 or more, Azguard mentions it
+    when it starts.
+- **Key rotation no longer holds up sign-ins.** While Azguard made a new signing key,
+  every sign-in waited until it was done. In our tests an app's sign-in then took about
+  90 ms or more; now it takes about 2 ms. Listing the directory holds up sign-ins less too.
+  There is a cost on Linux: when 4 to 16 people sign in at the same moment, Azguard
+  handled 3 to 15% fewer sign-ins per second in our tests, and a typical one took up to
+  about 2 ms longer. We don't know the cause yet and are looking for it.
+
+### Changed
+
+- **A bug that makes one request fail no longer stops Azguard.** Before, a panic while
+  answering a request ended the process, and with `--in-memory` everything in it was
+  lost. Now that request gets a 500, or its connection closes, and all others go on. The
+  log has an error with the place in the code, and `/status` reports `health` as
+  `degraded` with the number of panics. Please report it.
+- **For users of the azguard crate:** `active_signing_key` and `insert_active_key` are gone.
+  Use `signing_key_until` with the token's expiry, and `rotate_signing_key`. `RefreshOutcome` has a new variant,
+  `SessionRevoked`, so a `match` that lists every variant needs one more arm. It's now
+  `#[non_exhaustive]`: add a `_` arm.
+- Uses azuniverse 0.3.9.
+
 ## [0.3.1] - 2026-12-24
 
 ### Fixed
