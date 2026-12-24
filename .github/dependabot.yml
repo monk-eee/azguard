@@ -20,7 +20,7 @@ updates:
       interval: monthly
     groups:
       docker:
-        patterns: ["*"]
+        update-types: [minor, patch]
   - package-ecosystem: gomod
     directory: /tests/sdk-matrix/go
     schedule:
