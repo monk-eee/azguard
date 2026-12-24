@@ -2,7 +2,7 @@
 
 use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
-use azuniverse_runtime::write_private_file;
+use azuniverse_runtime::{prepare_data_dir, write_private_file};
 use ohno::{AppError, IntoAppError as _};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -265,8 +265,11 @@ fn write_atomic_file(dest: &Path, content: &[u8]) -> Result<(), AppError> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .into_app_err("failed to create parent directory for federated token")?;
+    // Only for a new folder: this also warns about a shared one, and that may well be `/tmp`.
+    if !parent.is_dir() {
+        prepare_data_dir(parent)
+            .into_app_err("failed to create parent directory for federated token")?;
+    }
     write_private_file(dest, content)
         .map_err(|error| ohno::app_err!("failed to write {}: {error}", dest.display()))?;
     Ok(())

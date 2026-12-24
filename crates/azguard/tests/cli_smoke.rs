@@ -298,8 +298,12 @@ fn cli_token_keys_and_ca_subcommands() {
     std::fs::write(&fed_path, "an older token").expect("older token");
     open_up(&fed_path);
     assert!(open_to_others(&fed_path));
-    let fed_out = if ready {
-        Some(
+    let new_folder = shared.join("new");
+    let fed_paths = [fed_path, new_folder.join("federated.jwt")];
+    let fed_outs: Vec<_> = fed_paths
+        .iter()
+        .filter(|_| ready)
+        .map(|path| {
             Command::new(azguard_bin())
                 .args([
                     "--admin-port",
@@ -309,14 +313,12 @@ fn cli_token_keys_and_ca_subcommands() {
                     "--subject",
                     "system:serviceaccount:default:worker",
                     "--out",
-                    fed_path.to_str().expect("utf8"),
+                    path.to_str().expect("utf8"),
                 ])
                 .output()
-                .expect("token federated"),
-        )
-    } else {
-        None
-    };
+                .expect("token federated")
+        })
+        .collect();
 
     let rot_out = if ready {
         Some(
@@ -395,11 +397,14 @@ fn cli_token_keys_and_ca_subcommands() {
         serde_json::from_slice(&mint_json.stdout).expect("mint json");
     assert_eq!(parsed_mint["aud"], "api://orders");
 
-    let fed_out = fed_out.expect("fed_out");
-    assert!(fed_out.status.success());
-    let fed_jwt = std::fs::read_to_string(&fed_path).expect("read fed jwt");
-    assert_eq!(fed_jwt.trim().split('.').count(), 3);
-    assert!(!open_to_others(&fed_path), "others can read the token");
+    for (path, out) in fed_paths.iter().zip(&fed_outs) {
+        assert!(out.status.success());
+        let fed_jwt = std::fs::read_to_string(path).expect("read fed jwt");
+        assert_eq!(fed_jwt.trim().split('.').count(), 3);
+        assert!(!open_to_others(path), "others can read the token");
+    }
+    // On Unix a new folder has the usual permissions, and only the token is closed.
+    assert!(cfg!(unix) || !open_to_others(&new_folder));
     assert!(
         !open_to_others(&tmp.path().join("azguard.db")),
         "others can read the database"
