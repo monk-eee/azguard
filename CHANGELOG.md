@@ -22,15 +22,20 @@ shows the command that stops them. Token files written with
 `azguard token federated --out` are private from now on too. An older one is replaced by
 the next run of that command.
 
+**If you see "other users of this computer can add and rename files in ...",** run the
+command in that warning, or move the data to your user folder. Until then, someone could
+put their own files there.
+
 **To protect a data folder now, before you update,** stop Azguard and run one of these.
-Afterwards only you, administrators and the system can open the folder, so don't use it
-if another user or a container with another user ID needs it.
+Other accounts then lose access, except administrators, the system and, on Windows,
+accounts that the folder itself names. So don't use it if another user or a container with
+another user ID needs the folder.
 
 - Linux and macOS: `chmod 700 <data folder>`
 - Windows, PowerShell:
 
   ```powershell
-  icacls "D:\data" /inheritance:r /grant:r "$env:USERDOMAIN\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+  icacls "D:\data" /inheritance:r /remove:g "*S-1-1-0" "*S-1-5-11" "*S-1-5-32-545" /grant:r "$env:USERDOMAIN\${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
   ```
 
 **If someone you don't trust could already have read the files,** replace what was in
@@ -46,7 +51,9 @@ them:
 - Client secrets: set new ones, and change them wherever they are real.
 
 **If another user or container reads the database directly on Linux or macOS**, run it as
-the same user from now on. Public certificates stay readable.
+the same user from now on. Public certificates stay readable there. On Windows, another
+account can't read the certificate in a new data folder: create the folder first, or copy
+the certificate.
 
 ### Fixed
 
