@@ -109,8 +109,8 @@ the certificate.
   every sign-in waited until it was done. In our tests an app's sign-in then took 110 ms
   or more; now it takes about 5 ms. Listing the directory holds up sign-ins less too.
   There is a cost on Linux: when 4 to 16 people sign in at the same moment, Azguard
-  handles 5 to 10% fewer sign-ins per second, and each takes 1 to 3 ms longer. We're
-  working on that for the next version.
+  handled 3 to 15% fewer sign-ins per second in our tests, and a typical one took up to
+  about 2 ms longer. We don't know the cause yet and are looking for it.
 
 ### Changed
 
