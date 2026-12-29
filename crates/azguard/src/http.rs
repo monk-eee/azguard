@@ -2,6 +2,10 @@
 
 use crate::client_auth::{check_client_assertion, prove_client};
 use crate::faults::maybe_inject_http_fault;
+use crate::graph_directory::{
+    graph_directory_object, graph_object_check_member_groups, graph_object_get_member_groups,
+    graph_user_get_member_groups,
+};
 use crate::graph_shim::{
     Collection, graph_check_member_groups, graph_collection, graph_get_group, graph_get_user,
     graph_group_members, graph_me, graph_organization, graph_user_member_of,
@@ -110,6 +114,19 @@ pub fn build_http_router(state: HttpState) -> Router {
             .route(
                 "/v1.0/users/{id}/checkMemberGroups",
                 post(graph_check_member_groups),
+            )
+            .route(
+                "/v1.0/users/{id}/getMemberGroups",
+                post(graph_user_get_member_groups),
+            )
+            .route("/v1.0/directoryObjects/{id}", get(graph_directory_object))
+            .route(
+                "/v1.0/directoryObjects/{id}/checkMemberGroups",
+                post(graph_object_check_member_groups),
+            )
+            .route(
+                "/v1.0/directoryObjects/{id}/getMemberGroups",
+                post(graph_object_get_member_groups),
             )
             .route("/v1.0/groups/{id}", get(graph_get_group))
             .route("/v1.0/groups/{id}/members", get(graph_group_members))

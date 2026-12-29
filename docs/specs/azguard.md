@@ -134,7 +134,8 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
   - Above threshold, emits Entra's `_claim_names: {"groups": "src1"}` and `_claim_sources: {"src1": {"endpoint": "..."}}`.
 - **Opt-in Minimal Graph Shim (`--graph-shim`):**
   - `GET /v1.0/me` and `GET /v1.0/users/{id}/memberOf` (and `transitiveMemberOf`) returning seeded persona profile & group memberships so apps resolving group overage or user metadata work offline.
-  - Every Graph route needs a token for Microsoft Graph or for Azguard's own address ([ADR-0005](../adr.d/0005-azure-sql-sign-in.md)).
+  - Every Graph route needs a token for Microsoft Graph or for Azguard's own address ([ADR-0005](../adr.d/0005-azure-sql-sign-in.md)), issued in a tenant Azguard holds; any other token gets `401 InvalidAuthenticationToken`.
+  - Directory contract for other products ([ADR-0006](../adr.d/0006-serve-the-shared-directory-contract.md)): `GET /v1.0/directoryObjects/{id}` and, for a user, group or service principal, `POST .../checkMemberGroups` (at most 20 ids) and `POST .../getMemberGroups` under `/v1.0/directoryObjects/{id}` or `/v1.0/users/{id}`.
 - **Continuous Access Evaluation (CAE) & Revocation:**
   - Admin API `POST /admin/tokens/revoke` (by `oid`, `tid`, `appid`, or `uti`) updates a per-principal `not_before` / revocation event.
   - Supports `claims` parameter challenges and `WWW-Authenticate` CAE challenge helpers + `xms_cc: ["CP1"]` token capability tracking.
