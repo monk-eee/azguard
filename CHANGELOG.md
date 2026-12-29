@@ -4,6 +4,19 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- With `--graph-shim`, Azguard serves the shared directory contract other products use to
+  resolve callers: `GET /v1.0/directoryObjects/{id}`, and `checkMemberGroups` (at most 20
+  group IDs) and `getMemberGroups` on `/v1.0/directoryObjects/{id}` and `/v1.0/users/{id}`
+  ([ADR-0006](docs/adr.d/0006-serve-the-shared-directory-contract.md)).
+
+### Changed
+
+- Every Graph shim route now refuses, with `401 InvalidAuthenticationToken`, a token whose
+  `tid` names a tenant Azguard doesn't hold. Tokens Azguard issues always name a tenant it
+  holds, so existing callers aren't affected.
+
 ## [0.3.2] - 2026-12-24
 
 ### Security

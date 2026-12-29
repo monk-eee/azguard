@@ -7,6 +7,7 @@ pub mod cli_ops;
 mod client_auth;
 pub mod conformance;
 pub mod faults;
+pub mod graph_directory;
 pub mod graph_shim;
 pub mod host_reg;
 pub mod http;

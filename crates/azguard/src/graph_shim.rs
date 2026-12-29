@@ -21,9 +21,12 @@ use std::collections::BTreeMap;
 
 const MAX_GRAPH_BODY_BYTES: usize = 32 * 1024;
 
+/// The most `groupIds` one `checkMemberGroups` call may name, as in Microsoft Graph.
+pub(crate) const MAX_CHECK_GROUP_IDS: usize = 20;
+
 /// Accepts `Bearer <token>`, and a bare token with no scheme, which is what the Azure SQL
-/// engine sends to Graph.
-async fn authenticate(
+/// engine sends to Graph. The token's `tid` must name a tenant this directory holds.
+pub(crate) async fn authenticate(
     state: &HttpState,
     headers: &HeaderMap,
 ) -> Result<EntraClaims, Response<Body>> {
@@ -37,13 +40,19 @@ async fn authenticate(
         }
         _ => authenticate_bearer(state, headers).await,
     }?;
-    if is_for_graph(state, headers, &claims).await? {
-        Ok(claims)
-    } else {
-        Err(unauthorized_bearer(
+    if !is_for_graph(state, headers, &claims).await? {
+        return Err(unauthorized_bearer(
             "Access token validation failure. Invalid audience. \
              Request a token for https://graph.microsoft.com.",
-        ))
+        ));
+    }
+    match state.store.resolve_tenant(&claims.tid).await {
+        Ok(Some(tenant)) if tenant.tenant_id.eq_ignore_ascii_case(&claims.tid) => Ok(claims),
+        Ok(_) => Err(unauthorized_bearer(
+            "Access token validation failure. The token's tenant is not a tenant this \
+             directory holds.",
+        )),
+        Err(_) => Err(internal_error()),
     }
 }
 
@@ -426,6 +435,45 @@ struct CheckMemberGroupsRequest {
     group_ids: Vec<String>,
 }
 
+/// Reads a bounded `checkMemberGroups` body naming at most [`MAX_CHECK_GROUP_IDS`] group IDs.
+pub(crate) async fn read_check_member_groups(body: Body) -> Result<Vec<String>, Response<Body>> {
+    let Ok(bytes) = to_bytes(body, MAX_GRAPH_BODY_BYTES).await else {
+        return Err(bad_request_graph("Request body exceeds 32 KiB limit."));
+    };
+    let req: CheckMemberGroupsRequest = serde_json::from_slice(&bytes)
+        .map_err(|err| bad_request_graph(&format!("Invalid checkMemberGroups body: {err}")))?;
+    if req.group_ids.len() > MAX_CHECK_GROUP_IDS {
+        return Err(bad_request_graph(&format!(
+            "groupIds can name at most {MAX_CHECK_GROUP_IDS} groups."
+        )));
+    }
+    Ok(req.group_ids)
+}
+
+/// The requested IDs the member holds, in request order, as Graph's string collection.
+pub(crate) fn member_groups_response(
+    state: &HttpState,
+    headers: &HeaderMap,
+    held: &[String],
+    requested: Option<Vec<String>>,
+) -> Response<Body> {
+    let value: Vec<String> = match requested {
+        Some(ids) => ids
+            .into_iter()
+            .filter(|gid| held.iter().any(|ug| ug.eq_ignore_ascii_case(gid)))
+            .collect(),
+        None => held.to_vec(),
+    };
+    let base = resolve_base_url(state, headers);
+    json_response(
+        StatusCode::OK,
+        &json!({
+            "@odata.context": format!("{base}/v1.0/$metadata#Collection(Edm.String)"),
+            "value": value,
+        }),
+    )
+}
+
 /// `POST /v1.0/users/{id}/checkMemberGroups` — checks which requested `groupIds` the user holds.
 pub async fn graph_check_member_groups(
     State(state): State<HttpState>,
@@ -437,30 +485,14 @@ pub async fn graph_check_member_groups(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let Ok(bytes) = to_bytes(body, MAX_GRAPH_BODY_BYTES).await else {
-        return bad_request_graph("Request body exceeds 32 KiB limit.");
-    };
-    let req: CheckMemberGroupsRequest = match serde_json::from_slice(&bytes) {
-        Ok(r) => r,
-        Err(err) => return bad_request_graph(&format!("Invalid checkMemberGroups body: {err}")),
+    let group_ids = match read_check_member_groups(body).await {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
     };
     let Ok(Some(user)) = state.store.find_user(&claims.tid, &user_id).await else {
         return not_found_graph(&format!("User '{user_id}' does not exist."));
     };
-
-    let matched: Vec<String> = req
-        .group_ids
-        .into_iter()
-        .filter(|gid| user.groups.iter().any(|ug| ug.eq_ignore_ascii_case(gid)))
-        .collect();
-    let base = resolve_base_url(&state, &headers);
-    json_response(
-        StatusCode::OK,
-        &json!({
-            "@odata.context": format!("{base}/v1.0/$metadata#Collection(Edm.String)"),
-            "value": matched,
-        }),
-    )
+    member_groups_response(&state, &headers, &user.groups, Some(group_ids))
 }
 
 /// `GET /v1.0/groups/{id}` — returns metadata and member count for one aggregated group.
@@ -576,7 +608,7 @@ pub async fn graph_organization(
     )
 }
 
-fn graph_user_value(user: UserRecord) -> Value {
+pub(crate) fn graph_user_value(user: UserRecord) -> Value {
     json!({
         "id": user.oid,
         "displayName": user.display_name,
@@ -585,7 +617,7 @@ fn graph_user_value(user: UserRecord) -> Value {
     })
 }
 
-fn graph_app_value(app: &ApplicationRecord, service_principal: bool) -> Value {
+pub(crate) fn graph_app_value(app: &ApplicationRecord, service_principal: bool) -> Value {
     let app_roles: Vec<Value> = app
         .app_roles
         .iter()
@@ -663,7 +695,7 @@ fn user_matches_needle(user: &UserRecord, needle_lower: &str) -> bool {
             .is_some_and(|e| e.to_ascii_lowercase().contains(needle_lower))
 }
 
-fn not_found_graph(message: &str) -> Response<Body> {
+pub(crate) fn not_found_graph(message: &str) -> Response<Body> {
     json_response(
         StatusCode::NOT_FOUND,
         &json!({
@@ -687,7 +719,7 @@ fn forbidden_graph(message: &str) -> Response<Body> {
     )
 }
 
-fn bad_request_graph(message: &str) -> Response<Body> {
+pub(crate) fn bad_request_graph(message: &str) -> Response<Body> {
     json_response(
         StatusCode::BAD_REQUEST,
         &json!({

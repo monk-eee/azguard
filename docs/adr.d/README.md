@@ -23,3 +23,4 @@ Keep each status identical here and in the record. The
 | [ADR-0003: On-Behalf-Of (`jwt-bearer`), group overage, opt-in Graph shim, and CAE revocation](0003-obo-group-overage-graph-shim-and-cae.md) | Accepted |
 | [ADR-0004: Full Entra protocol (UserInfo, IMDS, Workload Identity), expanded Graph shim, Admin Directory, and CLI](0004-full-entra-protocol-directory-admin-and-graph.md) | Accepted |
 | [ADR-0005: Azure SQL Database sign-in](0005-azure-sql-sign-in.md) | Accepted |
+| [ADR-0006: Serve the shared directory contract](0006-serve-the-shared-directory-contract.md) | Accepted |
