@@ -63,3 +63,11 @@ pull request.
    preview, if the preview's files have expired (after 90 days) or if the version is
    already released. The release page links to the preview, because the signed
    provenance names the tag's run, which only fetched the files.
+4. When that Release run has finished, publish `azguard-oidc` and then `azguard` from the
+   tag: `gh workflow run publish-crates.yml --ref vX.Y.Z -f dry_run=false`. It signs in with
+   [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing) (`auth_mode: oidc`,
+   the default): both crates trust repository `monk-eee/azguard`, workflow
+   `publish-crates.yml` and environment `release`, and no registry token is stored.
+   `auth_mode: bootstrap_token` is only for creating a new crate: add a short-lived
+   `CARGO_REGISTRY_TOKEN` to the `release` environment, publish, register Trusted Publishing
+   for the crate, then delete the secret and revoke the token.
