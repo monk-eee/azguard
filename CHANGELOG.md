@@ -4,6 +4,16 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+**Upgrading from 0.3.2:** this release is built on Azuniverse 0.4.0 and protects the admin API.
+Anything that calls port `10051` (`/status`, `/metrics`, `/clock/*`, `/faults` or `/admin/*`),
+including `azguard status`, `token mint` and `keys rotate`, must now use the admin token;
+`/healthz`, `/readyz` and every Entra, OIDC, OAuth 2.0 and Managed Identity endpoint on `10050`
+are unchanged. With a non-loopback `--bind`, add `--admin-bind same` to reach the admin API from
+elsewhere. New and off by default: with `--graph-shim`, Azguard serves the shared directory
+that Azcipher 0.3.0 uses to grant Key Vault access to groups.
+
 ### Added
 
 - With `--graph-shim`, Azguard serves the shared directory contract other products use to
