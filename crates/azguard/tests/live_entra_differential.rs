@@ -2,11 +2,13 @@
 //! scenarios verified in `tests/differential/evidence/differential-report.json`.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod support;
+
 use azguard::seed::apply_seed_str;
 use azguard::{ServerOptions, start_server};
 use azuniverse_clock::{Clock, TestClock};
+use azuniverse_runtime::RuntimeArgs;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Parser;
@@ -103,6 +105,9 @@ async fn http_json(
     let mut stream = TcpStream::connect(addr).await.expect("connect");
     let body = form_body.unwrap_or("");
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(bearer) = support::admin_authorization(path, &[]) {
+        req.push_str(&format!("Authorization: {bearer}\r\n"));
+    }
     if form_body.is_some() {
         req.push_str("Content-Type: application/x-www-form-urlencoded\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -181,13 +186,7 @@ fn replays_all_eight_live_microsoft_entra_differential_scenarios() {
     let boot = BootOptions::new("azguard-live-entra-replay");
     block_on_with(&boot, |_| async {
         let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
-        let runtime = cli
-            .runtime
-            .resolve(&RuntimeDefaults {
-                admin_port: 0,
-                location: std::path::PathBuf::from("./data"),
-            })
-            .expect("runtime resolve");
+        let runtime = support::resolve(cli.runtime);
         let test_clock = Arc::new(TestClock::frozen(
             SystemTime::UNIX_EPOCH + Duration::from_secs(1_750_000_000),
         ));
@@ -204,8 +203,9 @@ fn replays_all_eight_live_microsoft_entra_differential_scenarios() {
             graph_shim: false,
             allow_hosts: Vec::new(),
             admin_access: Default::default(),
+            admin_auth: support::admin_auth(),
             allow_remote_admin_mint: false,
-            host_admin_url: None,
+            host_admin: None,
             shutdown_on_stdin_eof: false,
         };
         let srv = start_server(&opts, clock, Some(test_clock))

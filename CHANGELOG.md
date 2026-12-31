@@ -13,6 +13,34 @@ All notable changes to Azguard are documented in this file.
 
 ### Changed
 
+- **Breaking — anyone who calls the admin API (port `10051`) must send a token.** Every
+  admin route, including `/status`, `/metrics`, `/clock/*`, `/faults` and `/admin/*`,
+  answers `401` without `Authorization: Bearer <admin token>`
+  ([Azuniverse ADR-0031](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0031-authenticate-the-admin-api.md)).
+  `/healthz` and `/readyz` stay open, and the Entra, OIDC, OAuth 2.0 and Managed Identity
+  endpoints on port `10050` are unchanged. `serve` reads the token from
+  `--admin-token-file`, `AZGUARD_ADMIN_TOKEN_FILE` or `AZGUARD_ADMIN_TOKEN`, or generates
+  one into `<location>/admin-token` (a private temporary folder with `--in-memory`), and
+  logs where it is, never the token. Setting both variables, or a blank or invalid value,
+  stops the start. `azguard status`, `token mint`, `token federated` and `keys rotate` find
+  the token the same way, so pass them the same `--location`, flag or variable.
+- **Breaking — with a non-loopback `--bind`, the admin API now stays on `127.0.0.1`.**
+  Callers on other machines or in other containers must add `--admin-bind same` or set
+  `AZGUARD_ADMIN_BIND=same`
+  ([Azuniverse ADR-0018](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0018-give-the-admin-listener-its-own-address.md)).
+  `--allow-remote-admin-mint` with a non-loopback `--bind` now stops the start until you
+  choose `--admin-bind same` or `--admin-bind loopback`. Admin changes from the same machine
+  no longer need `--allow-remote-admin-mint` when only `--bind` is non-loopback: the rule now
+  looks at the admin address.
+- **Breaking — container users who call the admin API from outside the container** must
+  mount a private token file and set `AZGUARD_ADMIN_TOKEN_FILE`. The image sets
+  `AZGUARD_ADMIN_BIND=same`, so its published admin port keeps working with that token, and
+  its health check still uses `/readyz`.
+- Registration with an `azuniverse` host sends the host's token from
+  `AZUNIVERSE_ADMIN_TOKEN_FILE` or `AZUNIVERSE_ADMIN_TOKEN` and announces Azguard's own admin
+  token. If the host's token can't be read, Azguard warns and runs standalone.
+- Built on the Azuniverse `0.4.0` platform crates, with `anyspawn` 0.14, `arty` 0.9 and
+  `rallocator` 0.6, which they require.
 - Every Graph shim route now refuses, with `401 InvalidAuthenticationToken`, a token whose
   `tid` names a tenant Azguard doesn't hold. Tokens Azguard issues always name a tenant it
   holds, so existing callers aren't affected.

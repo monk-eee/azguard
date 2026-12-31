@@ -84,12 +84,12 @@ def wait_ready(admin: str, server: subprocess.Popen[bytes]) -> None:
     raise SystemExit("azguard did not become ready")
 
 
-def workload_assertion(admin: str) -> str:
+def workload_assertion(admin: str, admin_token: str) -> str:
     body = {"audience": "api://AzureADTokenExchange", "sub": SUBJECT, "issuer": ISSUER}
     request = Request(
         f"{admin}/admin/tokens/mint",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {admin_token}"},
     )
     with urlopen(request, timeout=10) as reply:
         return json.load(reply)["access_token"]
@@ -142,7 +142,10 @@ def main() -> int:
                 KEY=str(key),
                 CERTIFICATE=str(certificate),
                 CA=str(data / "azguard-ca.pem"),
-                WORKLOAD_ASSERTION=workload_assertion(admin),
+                # `serve` generated the admin token into its data folder.
+                WORKLOAD_ASSERTION=workload_assertion(
+                    admin, (data / "admin-token").read_text(encoding="ascii").strip()
+                ),
                 SSL_CERT_FILE=str(data / "azguard-ca.pem"),
                 NO_PROXY="localhost,127.0.0.1",
             )

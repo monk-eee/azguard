@@ -2,6 +2,8 @@
 //! Entra. The requests copy the ones a real engine sent.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod support;
+
 use azguard::seed::apply_seed_str;
 use azguard::store::{GUARD_SCHEMA, GuardStore};
 use azguard::store_grants::NewAuthCode;
@@ -13,7 +15,7 @@ use azguard_oidc::oauth::{
 };
 use azuniverse_clock::{Clock, TestClock};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults, exec};
+use azuniverse_runtime::{RuntimeArgs, exec};
 use azuniverse_store::{DiskLayout, Location, Schema, Store, StoreError, StoreOptions};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Parser;
@@ -125,13 +127,9 @@ where
 {
     disable_seismograph_recording();
     block_on_with(&BootOptions::new("azguard-sql-test"), move |_| async move {
-        let runtime = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"])
-            .runtime
-            .resolve(&RuntimeDefaults {
-                admin_port: 0,
-                location: "./data".into(),
-            })
-            .expect("runtime");
+        let runtime = support::resolve(
+            DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]).runtime,
+        );
         let clock = Arc::new(TestClock::frozen(
             SystemTime::UNIX_EPOCH + Duration::from_secs(NOW.unsigned_abs()),
         ));
@@ -147,8 +145,9 @@ where
             graph_shim: true,
             allow_hosts: Vec::new(),
             admin_access: Default::default(),
+            admin_auth: support::admin_auth(),
             allow_remote_admin_mint: false,
-            host_admin_url: None,
+            host_admin: None,
             shutdown_on_stdin_eof: false,
         };
         let as_clock: Arc<dyn Clock> = clock.clone();
@@ -194,6 +193,9 @@ impl Lab {
         }
         for (name, value) in headers {
             request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if let Some(bearer) = support::admin_authorization(path, headers) {
+            request.push_str(&format!("Authorization: {bearer}\r\n"));
         }
         request.push_str("\r\n");
         request.push_str(body);
