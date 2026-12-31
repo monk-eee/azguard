@@ -2,12 +2,14 @@
 //! `/admin/tokens/verify`, `/admin/device/pending`, and mint/revoke aliases.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod support;
+
 use azguard::seed::apply_seed_str;
 use azguard::{RunningServer, ServerOptions, start_server};
 use azguard_oidc::oauth::DeviceAuthorizationResponse;
 use azuniverse_clock::{Clock, TestClock};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{AdminAccess, RuntimeArgs, RuntimeDefaults};
+use azuniverse_runtime::{AdminAccess, RuntimeArgs};
 use clap::Parser;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -58,34 +60,16 @@ fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
 }
 
 async fn start_dir_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) {
-    start_dir_server_on("127.0.0.1", false, frozen_secs).await
+    start_dir_server_on(&[], false, frozen_secs).await
 }
 
-async fn start_dir_server_on(
-    bind: &str,
-    allow_remote_admin_mint: bool,
-    frozen_secs: u64,
-) -> (RunningServer, Arc<TestClock>) {
-    let cli = DummyCli::parse_from([
-        "azguard",
-        "--in-memory",
-        "--admin-port",
-        "0",
-        "--bind",
-        bind,
-    ]);
-    let runtime = cli
-        .runtime
-        .resolve(&RuntimeDefaults {
-            admin_port: 0,
-            location: std::path::PathBuf::from("./data"),
-        })
-        .expect("runtime");
-    let test_clock = Arc::new(TestClock::frozen(
-        SystemTime::UNIX_EPOCH + Duration::from_secs(frozen_secs),
-    ));
-    let clock: Arc<dyn Clock> = test_clock.clone();
-    let opts = ServerOptions {
+/// `--bind 0.0.0.0 --admin-bind same`: the admin API is as reachable as sign-in.
+const SHARED_ADMIN: &[&str] = &["--bind", "0.0.0.0", "--admin-bind", "same"];
+
+fn dir_server_options(bind: &[&str], allow_remote_admin_mint: bool) -> ServerOptions {
+    let args = [&["azguard", "--in-memory", "--admin-port", "0"][..], bind].concat();
+    let runtime = support::resolve(DummyCli::parse_from(args).runtime);
+    ServerOptions {
         runtime,
         port: 0,
         public_url: None,
@@ -97,10 +81,23 @@ async fn start_dir_server_on(
         graph_shim: true,
         allow_hosts: Vec::new(),
         admin_access: AdminAccess::new().allow_hosts(["azguard".parse().expect("host")]),
+        admin_auth: support::admin_auth(),
         allow_remote_admin_mint,
-        host_admin_url: None,
+        host_admin: None,
         shutdown_on_stdin_eof: false,
-    };
+    }
+}
+
+async fn start_dir_server_on(
+    bind: &[&str],
+    allow_remote_admin_mint: bool,
+    frozen_secs: u64,
+) -> (RunningServer, Arc<TestClock>) {
+    let test_clock = Arc::new(TestClock::frozen(
+        SystemTime::UNIX_EPOCH + Duration::from_secs(frozen_secs),
+    ));
+    let clock: Arc<dyn Clock> = test_clock.clone();
+    let opts = dir_server_options(bind, allow_remote_admin_mint);
     let srv = start_server(&opts, clock, Some(test_clock.clone()))
         .await
         .expect("start");
@@ -125,6 +122,9 @@ async fn http_raw(
     }
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if let Some(bearer) = support::admin_authorization(path, headers) {
+        req.push_str(&format!("Authorization: {bearer}\r\n"));
     }
     req.push_str("\r\n");
     // One write: the shared admin check answers before it reads a body that comes later.
@@ -546,9 +546,9 @@ async fn admin_state(admin: SocketAddr, clock: &TestClock) -> Vec<String> {
 }
 
 #[test]
-fn every_admin_write_needs_the_opt_in_on_a_non_loopback_bind() {
+fn every_admin_write_needs_the_opt_in_on_a_non_loopback_admin_address() {
     boot_test(async {
-        let (srv, clock) = start_dir_server_on("0.0.0.0", false, 1_770_000_000).await;
+        let (srv, clock) = start_dir_server_on(SHARED_ADMIN, false, 1_770_000_000).await;
         let admin = SocketAddr::from(([127, 0, 0, 1], srv.admin_addr.port()));
         let before = admin_state(admin, &clock).await;
         for (method, path, body) in WRITES {
@@ -560,12 +560,24 @@ fn every_admin_write_needs_the_opt_in_on_a_non_loopback_bind() {
         assert_eq!(admin_state(admin, &clock).await, before);
         srv.stop().await;
 
-        let (srv, _) = start_dir_server_on("0.0.0.0", true, 1_770_000_000).await;
+        let (srv, _) = start_dir_server_on(SHARED_ADMIN, true, 1_770_000_000).await;
         let admin = SocketAddr::from(([127, 0, 0, 1], srv.admin_addr.port()));
         let json = [("Content-Type", "application/json")];
         let (status, _, _) = http_raw(admin, "POST", "/admin/keys/rotate", &json, b"").await;
         assert_eq!(status, 200);
         srv.stop().await;
+
+        // By default the admin API stays on loopback, where changes need no opt-in.
+        for bind in [
+            &["--bind", "0.0.0.0"][..],
+            &["--bind", "0.0.0.0", "--admin-bind", "loopback"],
+        ] {
+            let (srv, _) = start_dir_server_on(bind, false, 1_770_000_000).await;
+            let (status, _, _) =
+                http_raw(srv.admin_addr, "POST", "/admin/keys/rotate", &json, b"").await;
+            assert_eq!(status, 200, "{bind:?}");
+            srv.stop().await;
+        }
     });
 }
 
@@ -624,7 +636,10 @@ fn refused_posts(srv: &RunningServer) -> [(SocketAddr, String, String, &'static 
         (
             admin,
             "/admin/keys/rotate".to_owned(),
-            format!("Host: {admin}\r\n"),
+            format!(
+                "Host: {admin}\r\nAuthorization: Bearer {}\r\n",
+                support::ADMIN_TOKEN
+            ),
             "Content-Type: application/json",
         ),
     ]
@@ -742,14 +757,14 @@ fn containers_mint_by_service_name_only_with_the_opt_in() {
         ];
         let mint = br#"{"audience":"api://orders"}"#;
         for (bind, opt_in, expected) in [
-            ("0.0.0.0", true, 200),
-            ("0.0.0.0", false, 403),
-            ("127.0.0.1", true, 403),
+            (SHARED_ADMIN, true, 200),
+            (SHARED_ADMIN, false, 403),
+            (&["--bind", "127.0.0.1"][..], true, 403),
         ] {
             let (srv, _) = start_dir_server_on(bind, opt_in, 1_770_000_000).await;
             let admin = SocketAddr::from(([127, 0, 0, 1], srv.admin_addr.port()));
             let (status, _, _) = http_raw(admin, "POST", "/admin/tokens/mint", &peer, mint).await;
-            assert_eq!(status, expected, "{bind} {opt_in}");
+            assert_eq!(status, expected, "{bind:?} {opt_in}");
             srv.stop().await;
         }
     });
@@ -802,6 +817,123 @@ fn device_codes_are_answered_only_from_the_own_page() {
         .await;
         assert_eq!(status, 200);
         assert!(!pending(srv.admin_addr).await.2.contains(&code.user_code));
+        srv.stop().await;
+    });
+}
+
+/// Sends `method path` with no `Authorization` header, unlike [`http_raw`].
+async fn without_token(addr: SocketAddr, method: &str, path: &str, body: &[u8]) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream
+        .write_all(&[head.as_bytes(), body].concat())
+        .await
+        .expect("write");
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.expect("read");
+    let status = reply.split_whitespace().nth(1).expect("status");
+    (status.parse().expect("code"), reply)
+}
+
+#[test]
+fn the_admin_api_needs_its_token_but_probes_and_sign_in_do_not() {
+    boot_test(async {
+        let (srv, _) = start_dir_server(1_770_000_000).await;
+        let admin = srv.admin_addr;
+        let mint = br#"{"audience":"api://orders"}"#;
+        for (method, path, body) in [
+            ("GET", "/status", &b""[..]),
+            ("GET", "/admin/directory", b""),
+            ("GET", "/admin/keys", b""),
+            ("GET", "/missing", b""),
+            ("POST", "/admin/tokens/mint", mint),
+            ("POST", "/admin/keys/rotate", b""),
+        ] {
+            let (status, reply) = without_token(admin, method, path, body).await;
+            assert_eq!(status, 401, "{method} {path}: {reply}");
+            let lower = reply.to_ascii_lowercase();
+            assert!(
+                lower.contains("www-authenticate: bearer realm=\"azguard admin\""),
+                "{reply}"
+            );
+            assert!(reply.contains("AZGUARD_ADMIN_TOKEN"), "{reply}");
+            assert!(!reply.contains("access_token"), "{reply}");
+        }
+        let wrong = [(
+            "Authorization",
+            "Bearer azadm_wrong_0123456789abcdef0123456789abcdef",
+        )];
+        let (status, head, _) = http_raw(admin, "GET", "/status", &wrong, b"").await;
+        assert_eq!(status, 401);
+        assert!(head.contains("error=\"invalid_token\""), "{head}");
+        assert!(!head.contains(support::ADMIN_TOKEN), "{head}");
+
+        for path in ["/healthz", "/readyz"] {
+            assert_eq!(
+                without_token(admin, "GET", path, b"").await.0,
+                200,
+                "{path}"
+            );
+        }
+        assert_eq!(http_raw(admin, "GET", "/status", &[], b"").await.0, 200);
+        let json = [("Content-Type", "application/json")];
+        let (status, _, body) = http_raw(admin, "POST", "/admin/tokens/mint", &json, mint).await;
+        assert_eq!(status, 200, "{body}");
+
+        // The Entra endpoints are not admin routes: no admin token, as before.
+        let http = srv.http_addr;
+        let discovery = format!("/{TID}/v2.0/.well-known/openid-configuration");
+        assert_eq!(without_token(http, "GET", &discovery, b"").await.0, 200);
+        let jwks = format!("/{TID}/discovery/v2.0/keys");
+        assert_eq!(without_token(http, "GET", &jwks, b"").await.0, 200);
+        let form = format!(
+            "grant_type=client_credentials&client_id={ORDERS_API}\
+             &client_secret=super-secret-must-never-leak&scope=api%3A%2F%2F{ORDERS_API}%2F.default"
+        );
+        let headers = [("Content-Type", "application/x-www-form-urlencoded")];
+        let token_path = format!("/{TID}/oauth2/v2.0/token");
+        let (status, _, body) =
+            http_raw(http, "POST", &token_path, &headers, form.as_bytes()).await;
+        assert_eq!(status, 200, "{body}");
+        let mi = "/metadata/identity/oauth2/token?api-version=2019-08-01&resource=https://vault.azure.net";
+        let headers = [("X-IDENTITY-HEADER", "test-mi-secret")];
+        let (status, _, body) = http_raw(http, "GET", mi, &headers, b"").await;
+        assert_eq!(status, 200, "{body}");
+        srv.stop().await;
+    });
+}
+
+#[test]
+fn the_admin_api_stays_on_loopback_unless_the_user_shares_it() {
+    boot_test(async {
+        let (srv, _) = start_dir_server_on(&["--bind", "0.0.0.0"], false, 1_770_000_000).await;
+        assert!(srv.http_addr.ip().is_unspecified(), "{}", srv.http_addr);
+        assert_eq!(srv.admin_addr.ip().to_string(), "127.0.0.1");
+        srv.stop().await;
+
+        let (srv, _) = start_dir_server_on(SHARED_ADMIN, false, 1_770_000_000).await;
+        assert!(srv.admin_addr.ip().is_unspecified(), "{}", srv.admin_addr);
+        srv.stop().await;
+
+        // Remote changes are pointless while the default keeps the admin API on loopback.
+        let clock: Arc<dyn Clock> = Arc::new(TestClock::frozen(SystemTime::UNIX_EPOCH));
+        let options = dir_server_options(&["--bind", "0.0.0.0"], true);
+        let refused = start_server(&options, Arc::clone(&clock), None).await;
+        let error = refused.err().expect("refused").to_string();
+        for choice in [
+            "--admin-bind same",
+            "--admin-bind loopback",
+            "AZGUARD_ADMIN_BIND",
+        ] {
+            assert!(error.contains(choice), "{error}");
+        }
+        let options = dir_server_options(&["--bind", "0.0.0.0", "--admin-bind", "loopback"], true);
+        let srv = start_server(&options, clock, None).await.expect("start");
+        assert_eq!(srv.admin_addr.ip().to_string(), "127.0.0.1");
         srv.stop().await;
     });
 }

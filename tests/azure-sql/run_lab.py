@@ -73,6 +73,8 @@ leaf sql {SQL_HOST} {SQL_AZURE_HOST}
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=sql-engine" \\
   -keyout engine.key -out engine.crt
 openssl pkcs12 -export -inkey engine.key -in engine.crt -out engine.pfx -passout pass:
+# Azguard's admin API token, shared only with the tools container that mints tokens.
+printf 'azadm_%s' "$(openssl rand -hex 32)" > admin-token
 chmod a+r ./*
 
 data=/var/opt/mssql
@@ -212,7 +214,8 @@ class Lab:
             "--network", f"{name}:alias={IDP},alias=login.windows.net",
             "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", "-v", f"{pki}:/pki:ro",
             self.azguard_image, "serve", "--bind", "0.0.0.0", "--port", "443",
-            "--admin-port", "10051", "--location", "/data", "--seed", "/pki/seed.toml",
+            "--admin-port", "10051", "--admin-bind", "same", "--admin-token-file", "/pki/admin-token",
+            "--location", "/data", "--seed", "/pki/seed.toml",
             "--tls-cert", "/pki/idp.crt", "--tls-key", "/pki/idp.key", "--graph-shim",
             "--managed-identity-secret", MI_HEADER, "--allow-remote-admin-mint",
         )
@@ -274,7 +277,8 @@ class Lab:
 
     def mint(self, **claims: Any) -> str:
         body = {"tenant": TENANT, "audience": SQL_AUDIENCE, **claims}
-        status, text = self.http(f"http://{IDP}:10051/admin/tokens/mint", body)
+        admin_token = self.execute("tools", "cat", "/pki/admin-token")
+        status, text = self.http(f"http://{IDP}:10051/admin/tokens/mint", body, admin_token)
         if status != 200:
             raise RuntimeError(f"mint returned {status}: {text}")
         return str(json.loads(text)["access_token"])

@@ -12,7 +12,7 @@ key management, persistence schemas, or authentication boundaries.
 
 - Dependencies point strictly downward: `azguard` -> `azguard-oidc` (transport-independent,
   no `axum`/`tokio`) and `azguard` -> `azuniverse-*`.
-- Call published `azuniverse-*` (`=0.3.9`) crates directly (`azuniverse_runtime::boot`,
+- Call published `azuniverse-*` (`=0.4.0`) crates directly (`azuniverse_runtime::boot`,
   `azuniverse_runtime::exec`, `azuniverse_clock`, `azuniverse_store`, `azuniverse_tls`,
   `azuniverse_faults`, `azuniverse_seed`, etc.). Do not build thin wrapper modules around them.
 - Keep `Cargo.toml` on exact published crates.io versions (never git dependencies).
@@ -40,8 +40,13 @@ key management, persistence schemas, or authentication boundaries.
 
 ## Local safety and validation
 
-- Bind `127.0.0.1` by default. Refuse `--test-clock`, `--fault-injection`, and
-  `/admin/tokens/mint` on non-loopback binds unless explicitly opted in.
+- Bind `127.0.0.1` by default. Refuse `--test-clock` and `--fault-injection` on
+  non-loopback binds, and admin changes including `/admin/tokens/mint` on a
+  non-loopback admin address unless `--allow-remote-admin-mint` is given.
+- Keep every admin route except `/healthz` and `/readyz` behind the admin token
+  (`AdminAuth` from `RuntimeConfig::load_admin_token`, Azuniverse ADR-0031) and the
+  admin listener on loopback unless `--admin-bind same` (ADR-0018). Entra and
+  Managed Identity endpoints stay on the data listener, outside the admin token.
 - Never check in PowerShell scripts; keep scripts portable Python (stdlib only,
   run via `uv run`).
 - Run the full merge gate before finishing:

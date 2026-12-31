@@ -2,7 +2,7 @@
 
 Azguard is a two-crate Rust workspace implementing a local Microsoft Entra ID
 authentication emulator on top of the [Azuniverse](https://github.com/monk-eee/azuniverse)
-platform crates (`=0.3.9`).
+platform crates (`=0.4.0`).
 
 ## Workspace layering
 
@@ -25,5 +25,7 @@ cargo run --locked -p azguard --bin azguard -- serve --in-memory
 ```
 
 Default ports: `10050` (Entra OIDC/OAuth2/MI) and `10051` (Azuniverse admin).
+Admin routes other than `/healthz` and `/readyz` need the bearer token `serve`
+reads or generates; see [Admin API token](README.md#admin-api-token).
 See [docs/specs/azguard.md](docs/specs/azguard.md) for the full contract and
 roadmap, and [CONTRIBUTING.md](CONTRIBUTING.md) for validation gates.

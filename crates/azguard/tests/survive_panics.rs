@@ -1,13 +1,13 @@
 //! A panic ends only its own request, on both listeners, and the log says so once.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod support;
+
 use azguard::seed::apply_seed_str;
 use azguard::{ServerOptions, start_server};
 use azuniverse_clock::Clock;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{
-    LogFormat, LogSettings, RuntimeArgs, RuntimeDefaults, exec, init_logging,
-};
+use azuniverse_runtime::{LogFormat, LogSettings, RuntimeArgs, exec, init_logging};
 use clap::Parser;
 use serde_json::Value;
 use std::net::SocketAddr;
@@ -55,8 +55,11 @@ impl Clock for BrokenClock {
 }
 
 async fn ask(mut stream: TcpStream, method: &str, path: &str, body: &str) -> (u16, String) {
+    let authorization = support::admin_authorization(path, &[])
+        .map(|bearer| format!("Authorization: {bearer}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{authorization}\
          Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
@@ -86,12 +89,8 @@ fn a_panic_ends_only_its_own_request_and_is_logged_once() {
     block_on_with(&BootOptions::new("survive-panics"), |_| async {
         let clock = Arc::new(BrokenClock::default());
         let cli = Cli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
-        let runtime = cli.runtime.resolve(&RuntimeDefaults {
-            admin_port: 0,
-            location: "./data".into(),
-        });
         let options = ServerOptions {
-            runtime: runtime.unwrap(),
+            runtime: support::resolve(cli.runtime),
             port: 0,
             public_url: None,
             tls: None,
@@ -102,8 +101,9 @@ fn a_panic_ends_only_its_own_request_and_is_logged_once() {
             graph_shim: false,
             allow_hosts: Vec::new(),
             admin_access: Default::default(),
+            admin_auth: support::admin_auth(),
             allow_remote_admin_mint: false,
-            host_admin_url: None,
+            host_admin: None,
             shutdown_on_stdin_eof: false,
         };
         let shared: Arc<dyn Clock> = clock.clone();
