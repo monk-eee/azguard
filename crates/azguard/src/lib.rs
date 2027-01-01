@@ -39,6 +39,7 @@ use azuniverse_runtime::{
 };
 use azuniverse_store::{DiskLayout, Location};
 use ohno::{AppError, IntoAppError as _};
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -397,6 +398,20 @@ pub async fn run_serve(options: ServerOptions) -> Result<(), AppError> {
     if let Some(ca_path) = &running.ca_pem_path {
         info!(ca_pem = %ca_path.display(), "Exported local development CA certificate");
     }
+    // Scripts, such as the replay of documented commands, read these lines to learn ephemeral
+    // ports. One may close standard output once it has what it needs, which must not end the
+    // server as `println!` would.
+    let mut out = std::io::stdout();
+    let scheme = if running.is_tls { "https" } else { "http" };
+    let _ = writeln!(out, "azguard entra: {scheme}://{}", running.http_addr);
+    let _ = writeln!(out, "azguard admin: http://{}", running.admin_addr);
+    let _ = match (options.admin_auth.file(), &options.runtime.admin_token) {
+        (Some(_), _) => writeln!(out, "azguard admin token file: {admin_token}"),
+        (None, AdminTokenSource::Variable { name, .. }) => {
+            writeln!(out, "azguard admin token variable: {name}")
+        }
+        (None, _) => writeln!(out, "azguard admin token: {admin_token}"),
+    };
 
     let _ = shutdown_on_signal(running.shutdown.clone(), shutdown_on_stdin_eof).await;
     running.stop().await;

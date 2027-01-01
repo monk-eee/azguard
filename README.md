@@ -55,6 +55,36 @@ Or run from source:
 cargo run --locked -p azguard --bin azguard -- serve --in-memory
 ```
 
+Check what you installed. CI runs these against the build and compares the output ([CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands)):
+
+<!-- replay -->
+```console
+$ azguard --version
+azguard [version]
+```
+
+<!-- replay -->
+```console
+$ azguard --help
+...
+Usage: azguard [OPTIONS] <COMMAND>
+
+Commands:
+  serve        Run the Azguard Entra OIDC/OAuth2/MI and admin servers
+  status       Check the status or readiness of a running Azguard instance via its admin port
+  doctor       Inspect the local data directory and SQLite schema version
+  reset        Remove the Azguard SQLite database files under `--location` (requires `--yes`)
+  env          Print ready-to-use local Entra / Managed Identity environment variables
+  token        Mint Entra access tokens or federated OIDC assertions via a running Azguard admin server
+  keys         Manage signing keys on a running Azguard instance
+  ca           Export the public local development CA certificate created by `--tls-generate`
+  conformance  Export the canonical Azguard conformance manifest (`json` or `markdown`)
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+...
+```
+
 ### Verify discovery, mint a token, or wire `DefaultAzureCredential`
 
 ```sh
@@ -64,6 +94,22 @@ curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10050/contoso.local/v2.0/.well-
 
 # Export IDENTITY_ENDPOINT, IDENTITY_HEADER, and authority URLs for DefaultAzureCredential
 eval "$(azguard env)"
+```
+
+`serve` prints where it listens and where it wrote the admin token. `/readyz` and `/healthz` on the admin port need no token, and neither does OpenID discovery on `10050`:
+
+<!-- replay -->
+```console
+$ azguard serve --in-memory &
+azguard entra: http://127.0.0.1:10050
+azguard admin: http://127.0.0.1:10051
+azguard admin token file: [..]/admin-token
+$ curl -s http://127.0.0.1:10051/readyz
+ready
+$ curl -s http://127.0.0.1:10051/healthz
+ok
+$ curl -s http://127.0.0.1:10050/contoso.local/v2.0/.well-known/openid-configuration
+{"issuer":"http://127.0.0.1:10050/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0",[..]}
 ```
 
 For durable state, pass `--location ./data`. To pre-seed tenants, apps, secrets, users, and app roles, pass `--seed azguard.toml`.
