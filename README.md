@@ -142,21 +142,23 @@ Then point any combination of resource emulators at Azguard's live JWKS URL (`ht
 - **[Azbus](https://github.com/monk-eee/azbus) (Service Bus):** `azbus serve --in-memory --queue orders --auth jwks --authz roles --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --jwks-issuer <v1> --jwks-issuer <v2> --jwks-audience <sb-aud>`
 - **[Azcrate](https://github.com/monk-eee/azcrate) (Container Registry):** `azcrate serve --registry http://127.0.0.1:5000 --location ./crate --auth jwks --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --issuer <v1> --issuer <v2> --audience <acr-aud>`
 - **[Azforge](https://github.com/monk-eee/azforge) (GitHub and Azure Repos):** `azforge serve --azure-issuer <issuer> --azure-jwks http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --azure-member appid:<client-id>:<project>:contribute`. Azforge trusts one issuer, so give it the one in the tokens you send. Tokens need the Azure DevOps audience `499b84ac-1321-427f-aa17-267ca6975798` unless you pass `--azure-audience` ([signed Azure requests](https://github.com/monk-eee/azforge/blob/main/docs/clients.md#signed-azure-requests)).
-- **[Azredit](https://github.com/monk-eee/azredit) (Cache for Redis):** runs as the container `ghcr.io/monk-eee/azredit:0.1.0`, TLS on port `6380`. Put it and Azguard on one container network, start Azguard with `--bind 0.0.0.0 --public-url http://azguard:10050`, and set `AZREDIT_JWKS_URL=http://azguard:10050/<tenant>/discovery/v2.0/keys` and `AZREDIT_ISSUER="<v2> <v1>"` (space-separated). Clients sign in with `AUTH <oid> <token>` using a token for `https://redis.azure.com`, where the username is the token's `oid` ([run it with Azguard](https://github.com/monk-eee/azredit#run-it-with-azguard)).
+- **[Azredit](https://github.com/monk-eee/azredit) (Cache for Redis):** runs as the container `ghcr.io/monk-eee/azredit`, TLS on port `6380`. Put it and Azguard on one container network, start Azguard with `--bind 0.0.0.0 --public-url http://azguard:10050`, and set `AZREDIT_JWKS_URL=http://azguard:10050/<tenant>/discovery/v2.0/keys` and `AZREDIT_ISSUER="<v2> <v1>"` (space-separated). Clients sign in with `AUTH <oid> <token>` using a token for `https://redis.azure.com`, where the username is the token's `oid` ([run it with Azguard](https://github.com/monk-eee/azredit#run-it-with-azguard)).
 - **Workbench UI & one-command local stack:** `azuniverse up --with azguard` starts Azguard and registers it. To register an Azguard you start yourself, export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010`, with the host's token in `AZUNIVERSE_ADMIN_TOKEN_FILE` or `AZUNIVERSE_ADMIN_TOKEN`. Azguard then registers itself and its own admin token into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) Entra ID Explorer (mint tokens, decode JWTs in memory, rotate keys, trigger CAE revocation, and advance `TestClock` in lockstep). If the host's token can't be read, Azguard warns and runs standalone. To launch the whole family, see the [Azuniverse local stack guide](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md).
 
 Here `<v1>` is `http://127.0.0.1:10050/<tenant>/` and `<v2>` is `http://127.0.0.1:10050/<tenant>/v2.0`, or the same paths under `--public-url`.
 
-| Product | Azure service | Default ports | Latest |
+| Product | Azure service | Default ports | Role |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.4.1` |
-| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.7.0` |
-| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.3.0` |
-| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.3.0` |
-| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.4.1` |
-| **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.2.0` |
-| **[Azforge](https://github.com/monk-eee/azforge)** | GitHub and Azure Repos (Git over HTTP and REST APIs) | `10070` Git and APIs, `10071` admin | `v0.1.7` |
-| **[Azredit](https://github.com/monk-eee/azredit)** | Azure Cache for Redis (Redis 6.0.20 fork, container only) | `6380` TLS | `v0.1.0` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | — | `10010` admin/UI, `10011` identity | Optional shared host and platform libraries: local CA, `TestClock` fan-out and the Workbench `/ui` |
+| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage | `10000`–`10004` data, `10005` admin | Emulates Blob, Queue, Table, Data Lake Storage Gen2 (DFS) and Azure Files |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault | `10020` HTTPS, `10021` admin | Emulates secrets, keys and certificates over HTTPS |
+| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus | `10040` AMQP, `10041` HTTP, `10042` admin | Emulates queues, topics and subscriptions over AMQP 1.0, AtomPub and WebSockets |
+| **Azguard** *(this repo)* | Microsoft Entra ID | `10050` OIDC, `10051` admin | Issues OIDC, OAuth 2.0 and managed identity tokens that the other emulators validate |
+| **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry | `10060` HTTPS, `10061` admin | Serves OCI Distribution v2 and the ACR `/acr/v1/*` APIs |
+| **[Azforge](https://github.com/monk-eee/azforge)** | GitHub and Azure Repos | `10070` Git and APIs, `10071` admin | Serves Git smart HTTP and the GitHub and Azure Repos REST APIs |
+| **[Azredit](https://github.com/monk-eee/azredit)** | Azure Cache for Redis | `6380` TLS | A Redis 6.0.20 fork with Entra sign-in, shipped as the Linux container `ghcr.io/monk-eee/azredit` |
+
+For each product's latest release and the Azuniverse versions it pins, see the [family table](https://github.com/monk-eee/azuniverse#the-az-family).
 
 ## Sign in with a certificate
 
