@@ -30,7 +30,9 @@ use std::process::ExitCode;
 #[command(
     name = "azguard",
     version,
-    about = "Local Microsoft Entra ID authentication emulator built on Azuniverse"
+    about = "Local Microsoft Entra ID authentication emulator built on Azuniverse",
+    // Without this, `--help` shows the flattened `RuntimeArgs` doc comment as the description.
+    long_about = None
 )]
 struct Cli {
     #[command(flatten)]

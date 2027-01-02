@@ -227,6 +227,84 @@ fn cli_serve_status_ready_and_shutdown_on_stdin_eof() {
 }
 
 #[test]
+fn cli_serve_announces_ephemeral_listeners_and_the_token_on_stdout() {
+    let mut child = Command::new(azguard_bin())
+        .args(["--in-memory", "--admin-port", "0", "serve", "--port", "0"])
+        .arg("--shutdown-on-stdin-eof")
+        .env("AZGUARD_ADMIN_TOKEN", ADMIN_TOKEN)
+        .env_remove("AZGUARD_ADMIN_TOKEN_FILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn azguard serve");
+    let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let (sender, announced) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in stdout.lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || announced.recv_timeout(Duration::from_secs(45));
+    let (entra, admin, token) = match (next(), next(), next()) {
+        (Ok(entra), Ok(admin), Ok(token)) => (entra, admin, token),
+        missing => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("azguard serve did not announce its listeners: {missing:?}");
+        }
+    };
+
+    let port = |line: &str, prefix: &str| -> u16 {
+        let rest = line
+            .strip_prefix(prefix)
+            .unwrap_or_else(|| panic!("{line}"));
+        rest.rsplit(':')
+            .next()
+            .expect("port")
+            .parse()
+            .expect("number")
+    };
+    let entra_port = port(&entra, "azguard entra: http://127.0.0.1:");
+    let admin_port = port(&admin, "azguard admin: http://127.0.0.1:");
+    let mut stream = TcpStream::connect(("127.0.0.1", admin_port)).expect("connect admin");
+    stream
+        .write_all(b"GET /readyz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .expect("send");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("answer");
+    let entra_open = TcpStream::connect(("127.0.0.1", entra_port)).is_ok();
+
+    drop(child.stdin.take());
+    let status = child.wait().expect("wait for stdin-eof exit");
+    assert_ne!(entra_port, 0);
+    assert!(entra_open, "{entra}");
+    assert!(
+        answer.starts_with("HTTP/1.1 200") && answer.trim_end().ends_with("ready"),
+        "{answer}"
+    );
+    assert_eq!(token, "azguard admin token variable: AZGUARD_ADMIN_TOKEN");
+    assert!(status.success(), "unexpected exit: {status}");
+}
+
+#[test]
+fn long_help_describes_azguard_itself() {
+    let output = Command::new(azguard_bin())
+        .arg("--help")
+        .output()
+        .expect("run azguard --help");
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.starts_with("Local Microsoft Entra ID authentication emulator built on Azuniverse"),
+        "{help}"
+    );
+    assert!(!help.contains("Flags shared by every product"), "{help}");
+}
+
+#[test]
 fn cli_token_keys_and_ca_subcommands() {
     // 1. `--help` smoke checks for all new subcommands.
     for args in [
