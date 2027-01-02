@@ -143,12 +143,23 @@ const MIGRATION_V5: &str = r"
 ALTER TABLE applications ADD COLUMN certificates_json TEXT NOT NULL DEFAULT '[]';
 ";
 
+// `revocation_seq` is the `id` of the newest revocation when the row was issued or approved.
+// Rows from before this migration count as issued before every revocation in their second.
+const MIGRATION_V6: &str = r"
+ALTER TABLE refresh_tokens ADD COLUMN revocation_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE auth_codes ADD COLUMN issued_at_secs INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE auth_codes ADD COLUMN revocation_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE device_codes ADD COLUMN approved_at_secs INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE device_codes ADD COLUMN revocation_seq INTEGER NOT NULL DEFAULT 0;
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration::sql(1, MIGRATION_V1),
     Migration::sql(2, MIGRATION_V2),
     Migration::sql(3, MIGRATION_V3),
     Migration::sql(4, MIGRATION_V4),
     Migration::sql(5, MIGRATION_V5),
+    Migration::sql(6, MIGRATION_V6),
 ];
 
 /// Columns of `applications` in the order [`map_app_row`] reads them.

@@ -36,10 +36,66 @@ pub struct RevocationRecord {
     pub reason: Option<String>,
 }
 
+/// When a token, code or refresh token was issued, in the order revocations are recorded.
+///
+/// Times are whole seconds, so within one second the revocation's `id` decides: something
+/// issued while an older revocation was the newest came before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Issued {
+    pub at_secs: i64,
+    /// The `id` of the newest revocation at the time, or 0 if there was none.
+    pub revocation_seq: i64,
+}
+
+const RH_PREFIX: &str = "0.AZGUARD.";
+
+impl Issued {
+    /// The opaque `rh` claim that carries this in an access token.
+    #[must_use]
+    pub fn rh(self) -> String {
+        format!("{RH_PREFIX}{}", self.revocation_seq)
+    }
+
+    /// What a token with `iat` and `rh` carries. A token without a number counts as issued
+    /// before every revocation from its second.
+    #[must_use]
+    pub fn of_token(iat: i64, rh: &str) -> Self {
+        let revocation_seq = rh
+            .strip_prefix(RH_PREFIX)
+            .and_then(|seq| seq.parse().ok())
+            .unwrap_or(0);
+        Self {
+            at_secs: iat,
+            revocation_seq,
+        }
+    }
+
+    /// Whether this was issued before the revocation `id` that stops what was issued before
+    /// `not_before_secs`.
+    const fn precedes(self, not_before_secs: i64, id: i64) -> bool {
+        self.at_secs < not_before_secs
+            || (self.at_secs == not_before_secs && self.revocation_seq < id)
+    }
+}
+
 impl GuardStore {
-    /// Records a CAE revocation rule invalidating tokens issued before `not_before_secs`
-    /// (or matching `uti` unconditionally), and refresh tokens that exist already from that
-    /// second.
+    /// When something issued now was issued. Read it before checking whether the grant it
+    /// comes from was revoked, so that a revocation in between stops it too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] on read failure.
+    pub async fn issued_now(&self) -> Result<Issued, StoreError> {
+        let at_secs = self.clock.now_millis() / 1000;
+        let revocation_seq = self.store.read(latest_revocation).await??;
+        Ok(Issued {
+            at_secs,
+            revocation_seq,
+        })
+    }
+
+    /// Records a CAE revocation rule invalidating tokens issued before `not_before_secs`,
+    /// or earlier in that second, before this revocation (or matching `uti` unconditionally).
     ///
     /// # Errors
     ///
@@ -63,23 +119,6 @@ impl GuardStore {
                     params![tid, kind, sid, not_before_secs, reason],
                 )?;
                 let id = tx.last_insert_rowid();
-                // Times are whole seconds. These tokens exist already, so they are older, unlike
-                // one that is issued later in the same second.
-                let owner = match subject_kind {
-                    RevocationSubject::Oid => Some("user_oid"),
-                    RevocationSubject::Appid => Some("client_id"),
-                    RevocationSubject::Uti => None,
-                };
-                if let Some(owner) = owner {
-                    tx.execute(
-                        &format!(
-                            "UPDATE refresh_tokens SET issued_at_secs = issued_at_secs - 1
-                             WHERE tenant_id = ?1 AND lower({owner}) = lower(?2)
-                               AND issued_at_secs = ?3"
-                        ),
-                        params![tid, sid, not_before_secs],
-                    )?;
-                }
                 Ok(RevocationRecord {
                     id,
                     tenant_id: tid,
@@ -92,8 +131,8 @@ impl GuardStore {
             .await?
     }
 
-    /// Checks whether a token (`tenant_id`, `oid`, `appid`, `uti`, issued at `iat_secs`) is
-    /// revoked, returning the triggering `not_before_secs` timestamp if so.
+    /// Checks whether a token (`tenant_id`, `oid`, `appid`, `uti`, `issued`) is revoked,
+    /// returning the triggering `not_before_secs` timestamp if so.
     ///
     /// # Errors
     ///
@@ -104,14 +143,14 @@ impl GuardStore {
         oid: &str,
         appid: Option<&str>,
         uti: &str,
-        iat_secs: i64,
+        issued: Issued,
     ) -> Result<Option<i64>, StoreError> {
         let tid = tenant_id.to_owned();
         let oid = oid.to_owned();
         let appid = appid.map(str::to_owned);
         let uti = uti.to_owned();
         self.store
-            .read(move |tx| revoked_not_before(tx, &tid, &oid, appid.as_deref(), &uti, iat_secs))
+            .read(move |tx| revoked_not_before(tx, &tid, &oid, appid.as_deref(), &uti, issued))
             .await?
     }
 
@@ -147,32 +186,44 @@ impl GuardStore {
     }
 }
 
+/// The `id` of the newest revocation, or 0 if there is none.
+pub(crate) fn latest_revocation(tx: &Transaction<'_>) -> Result<i64, StoreError> {
+    Ok(
+        tx.query_row("SELECT COALESCE(MAX(id), 0) FROM revocations", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 pub(crate) fn revoked_not_before(
     tx: &Transaction<'_>,
     tenant_id: &str,
     oid: &str,
     appid: Option<&str>,
     uti: &str,
-    iat_secs: i64,
+    issued: Issued,
 ) -> Result<Option<i64>, StoreError> {
     let mut stmt = tx.prepare(
-        "SELECT subject_kind, subject_id, not_before_secs FROM revocations
+        "SELECT id, subject_kind, subject_id, not_before_secs FROM revocations
          WHERE tenant_id = ?1",
     )?;
     let rows = stmt.query_map(params![tenant_id], |r| {
         Ok((
-            r.get::<_, String>(0)?,
+            r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
         ))
     })?;
     let mut latest: Option<i64> = None;
     for row in rows {
-        let (kind, sid, nbf) = row?;
+        let (id, kind, sid, nbf) = row?;
         let matched = match kind.as_str() {
             "uti" => sid == uti,
-            "oid" => sid.eq_ignore_ascii_case(oid) && iat_secs < nbf,
-            "appid" => appid.is_some_and(|a| sid.eq_ignore_ascii_case(a)) && iat_secs < nbf,
+            "oid" => sid.eq_ignore_ascii_case(oid) && issued.precedes(nbf, id),
+            "appid" => {
+                appid.is_some_and(|a| sid.eq_ignore_ascii_case(a)) && issued.precedes(nbf, id)
+            }
             _ => false,
         };
         if matched {

@@ -3,7 +3,7 @@
 
 use crate::faults::maybe_inject_http_fault;
 use crate::http::{
-    HttpState, fit_claims_to_version, internal_error, json_response, now_iso, now_secs,
+    HttpState, fit_claims_to_version, internal_error, json_response, now_iso,
     parse_form_urlencoded, resolve_base_url, resource_token_shape, token_issuer,
 };
 use crate::store::{ApplicationRecord, TenantRecord, UserRecord};
@@ -409,6 +409,7 @@ async fn use_up(
             Ok(AuthCodeOutcome::NotFound) => "Authorization code was not found.",
             Ok(AuthCodeOutcome::AlreadyUsed) => "Authorization code has already been redeemed.",
             Ok(AuthCodeOutcome::Expired) => "Authorization code has expired.",
+            Ok(AuthCodeOutcome::Revoked) => return Err(revoked(state, "Authorization code")),
             Err(_) => return Err(internal_error()),
         },
         Ticket::RefreshToken(token) => match state
@@ -419,15 +420,7 @@ async fn use_up(
             Ok(RefreshOutcome::Rotated(record)) => return Ok(Some(record.new_refresh_token)),
             Ok(RefreshOutcome::NotFound) => "Refresh token was not found.",
             Ok(RefreshOutcome::Expired) => "Refresh token has expired.",
-            Ok(RefreshOutcome::SessionRevoked) => {
-                return Err(json_response(
-                    StatusCode::BAD_REQUEST,
-                    &OAuthErrorBody::interaction_required_cae(
-                        "Refresh token blocked by Continuous Access Evaluation revocation.",
-                        now_iso(state.clock.as_ref()),
-                    ),
-                ));
-            }
+            Ok(RefreshOutcome::SessionRevoked) => return Err(revoked(state, "Refresh token")),
             Ok(RefreshOutcome::ReusedAndFamilyRevoked) => {
                 "Refresh token was already used; token family has been revoked."
             }
@@ -443,6 +436,16 @@ async fn use_up(
         StatusCode::BAD_REQUEST,
         &OAuthErrorBody::invalid_grant(refusal, now_iso(state.clock.as_ref())),
     ))
+}
+
+fn revoked(state: &HttpState, what: &str) -> Response<Body> {
+    json_response(
+        StatusCode::BAD_REQUEST,
+        &OAuthErrorBody::interaction_required_cae(
+            &format!("{what} blocked by Continuous Access Evaluation revocation."),
+            now_iso(state.clock.as_ref()),
+        ),
+    )
 }
 
 /// Uses `ticket` up without giving tokens for it, and answers `invalid_grant`.
@@ -467,6 +470,7 @@ fn device_code_refusal(state: &HttpState, outcome: &DevicePollOutcome) -> Respon
         DevicePollOutcome::Denied => {
             OAuthErrorBody::access_denied("User declined device-code authorization.", now)
         }
+        DevicePollOutcome::Revoked => return revoked(state, "Device code"),
         DevicePollOutcome::NotFound | DevicePollOutcome::Approved { .. } => {
             OAuthErrorBody::invalid_grant("Device code is invalid or already consumed.", now)
         }
@@ -495,7 +499,10 @@ async fn issue_user_token_response(
 
     let base = resolve_base_url(state, headers);
     let base_trimmed = base.trim_end_matches('/');
-    let now = now_secs(state.clock.as_ref());
+    let Ok(issued) = state.store.issued_now().await else {
+        return internal_error();
+    };
+    let now = issued.at_secs;
     let exp = now + tenant.access_token_ttl_secs;
 
     let mut access_claims = EntraClaims {
@@ -523,7 +530,7 @@ async fn issue_user_token_response(
         claim_sources: std::collections::BTreeMap::new(),
         xms_cc: vec!["CP1".to_owned()],
         uti: Uuid::new_v4().simple().to_string(),
-        rh: "0.AZGUARD".to_owned(),
+        rh: issued.rh(),
     };
     fit_claims_to_version(&mut access_claims, version);
     let member_of_url = format!("{base_trimmed}/v1.0/users/{}/memberOf", user.oid);
@@ -561,7 +568,7 @@ async fn issue_user_token_response(
             roles,
             groups: user.groups.clone(),
             uti: Uuid::new_v4().simple().to_string(),
-            rh: "0.AZGUARD".to_owned(),
+            rh: issued.rh(),
         };
         match mint_rs256_id_token(&signing_key, &id_claims) {
             Ok(jwt) => Some(jwt.into_string()),

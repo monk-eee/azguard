@@ -38,6 +38,24 @@ All notable changes to Azguard are documented in this file.
 - `azguard --help` starts with Azguard's own description instead of the description of
   Azuniverse's shared runtime flags ("Flags shared by every product…"); `azguard -h` was
   already right. The README's replayed `azguard --help` block now checks that description.
+- **Revoking a person or app stops everything from the same second that came before it
+  (#36).** An access token, sign-in code or approved device code issued earlier in the
+  second of the revocation kept working until it expired: on `/v1.0/me`,
+  `/oidc/userinfo`, `/admin/tokens/verify`, as an on-behalf-of assertion, and at the token
+  endpoint. Each now carries the number of the newest revocation when it was issued, in
+  the access token's `rh` claim (`0.AZGUARD.<number>`) or in the store (migration 6), and
+  a revocation stops what carries a smaller number
+  ([ADR-0008](docs/adr.d/0008-order-revocations-within-a-second.md)). Signing in again in
+  the same second still works, so tests under a frozen `--test-clock` can revoke and sign
+  in again. A revoked code is used up and answers `interaction_required`
+  (`AADSTS50076`). A token without a number, such as one from an older Azguard, counts as
+  issued before every revocation from its second.
+
+### Changed
+
+- For crate users: `AuthCodeOutcome` and `DevicePollOutcome` have a new `Revoked`
+  variant, and `GuardStore::revocation_not_before` takes an `Issued` (issue time and
+  revocation number, from `Issued::of_token(iat, rh)`) instead of `iat`.
 
 ## [0.4.0] - 2026-12-31
 

@@ -1,7 +1,7 @@
 //! Interactive OAuth 2.0 grant persistence (`auth_codes`, rotating `refresh_tokens`, `device_codes`).
 
 use crate::store::{GuardStore, UserRecord};
-use crate::store_enterprise::revoked_not_before;
+use crate::store_enterprise::{Issued, latest_revocation, revoked_not_before};
 use azguard_oidc::sha256_hex;
 use azuniverse_store::StoreError;
 use azuniverse_store::rusqlite::{OptionalExtension as _, Transaction, params};
@@ -57,6 +57,8 @@ pub enum AuthCodeOutcome {
     NotFound,
     AlreadyUsed,
     Expired,
+    /// The user or app was revoked after the code was issued. The code is used up.
+    Revoked,
 }
 
 /// Stored refresh token metadata returned on atomic rotation.
@@ -99,6 +101,8 @@ pub enum DevicePollOutcome {
     Pending,
     Expired,
     Denied,
+    /// The user or app was revoked after the code was approved. Polling uses it up.
+    Revoked,
     Approved {
         tenant_id: String,
         client_id: String,
@@ -182,8 +186,9 @@ impl GuardStore {
                 tx.execute(
                     "INSERT INTO auth_codes (
                         code_hash, tenant_id, client_id, user_oid, redirect_uri, scope,
-                        nonce, code_challenge, code_challenge_method, expires_at_secs, consumed_at_secs
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+                        nonce, code_challenge, code_challenge_method, expires_at_secs, consumed_at_secs,
+                        issued_at_secs, revocation_seq
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12)",
                     params![
                         code_hash,
                         req.tenant_id,
@@ -195,6 +200,8 @@ impl GuardStore {
                         req.code_challenge,
                         req.code_challenge_method,
                         expires_at,
+                        now,
+                        latest_revocation(tx)?,
                     ],
                 )?;
                 Ok(())
@@ -216,29 +223,21 @@ impl GuardStore {
         let now = self.clock.now_millis() / 1000;
         self.store
             .read(move |tx| -> Result<Option<AuthCodeRecord>, StoreError> {
-                Ok(tx
+                let row = tx
                     .query_row(
-                        "SELECT tenant_id, client_id, user_oid, redirect_uri, scope,
-                                nonce, code_challenge, code_challenge_method, expires_at_secs
-                         FROM auth_codes
-                         WHERE code_hash = ?1 AND consumed_at_secs IS NULL
-                           AND expires_at_secs >= ?2",
+                        &format!(
+                            "SELECT {AUTH_CODE_COLUMNS} FROM auth_codes
+                             WHERE code_hash = ?1 AND consumed_at_secs IS NULL
+                               AND expires_at_secs >= ?2"
+                        ),
                         params![code_hash, now],
-                        |r| {
-                            Ok(AuthCodeRecord {
-                                tenant_id: r.get(0)?,
-                                client_id: r.get(1)?,
-                                user_oid: r.get(2)?,
-                                redirect_uri: r.get(3)?,
-                                scope: r.get(4)?,
-                                nonce: r.get(5)?,
-                                code_challenge: r.get(6)?,
-                                code_challenge_method: r.get(7)?,
-                                expires_at_secs: r.get(8)?,
-                            })
-                        },
+                        auth_code_row,
                     )
-                    .optional()?)
+                    .optional()?;
+                let Some((record, issued, _)) = row else {
+                    return Ok(None);
+                };
+                Ok((!auth_code_revoked(tx, &record, issued)?).then_some(record))
             })
             .await?
     }
@@ -302,32 +301,14 @@ impl GuardStore {
         let now = self.clock.now_millis() / 1000;
         self.store
             .write(move |tx| -> Result<AuthCodeOutcome, StoreError> {
-                let row: Option<(AuthCodeRecord, Option<i64>)> = tx
+                let row = tx
                     .query_row(
-                        "SELECT tenant_id, client_id, user_oid, redirect_uri, scope,
-                                nonce, code_challenge, code_challenge_method, expires_at_secs,
-                                consumed_at_secs
-                         FROM auth_codes WHERE code_hash = ?1",
+                        &format!("SELECT {AUTH_CODE_COLUMNS} FROM auth_codes WHERE code_hash = ?1"),
                         params![code_hash],
-                        |r| {
-                            Ok((
-                                AuthCodeRecord {
-                                    tenant_id: r.get(0)?,
-                                    client_id: r.get(1)?,
-                                    user_oid: r.get(2)?,
-                                    redirect_uri: r.get(3)?,
-                                    scope: r.get(4)?,
-                                    nonce: r.get(5)?,
-                                    code_challenge: r.get(6)?,
-                                    code_challenge_method: r.get(7)?,
-                                    expires_at_secs: r.get(8)?,
-                                },
-                                r.get(9)?,
-                            ))
-                        },
+                        auth_code_row,
                     )
                     .optional()?;
-                let Some((record, consumed_at)) = row else {
+                let Some((record, issued, consumed_at)) = row else {
                     return Ok(AuthCodeOutcome::NotFound);
                 };
                 if consumed_at.is_some() {
@@ -340,6 +321,9 @@ impl GuardStore {
                     "UPDATE auth_codes SET consumed_at_secs = ?1 WHERE code_hash = ?2",
                     params![now, code_hash],
                 )?;
+                if auth_code_revoked(tx, &record, issued)? {
+                    return Ok(AuthCodeOutcome::Revoked);
+                }
                 Ok(AuthCodeOutcome::Consumed(record))
             })
             .await?
@@ -380,9 +364,19 @@ impl GuardStore {
                 tx.execute(
                     "INSERT INTO refresh_tokens (
                         token_hash, family_id, tenant_id, client_id, user_oid, scope,
-                        issued_at_secs, expires_at_secs, revoked_at_secs
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
-                    params![token_hash, family_id, tid, cid, oid, sc, now, expires_at],
+                        issued_at_secs, expires_at_secs, revoked_at_secs, revocation_seq
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
+                    params![
+                        token_hash,
+                        family_id,
+                        tid,
+                        cid,
+                        oid,
+                        sc,
+                        now,
+                        expires_at,
+                        latest_revocation(tx)?
+                    ],
                 )?;
                 Ok(())
             })
@@ -422,11 +416,12 @@ impl GuardStore {
                     i64,
                     i64,
                     Option<i64>,
+                    i64,
                 );
                 let row: Option<RowTuple> = tx
                     .query_row(
                         "SELECT family_id, tenant_id, client_id, user_oid, scope,
-                                issued_at_secs, expires_at_secs, revoked_at_secs
+                                issued_at_secs, expires_at_secs, revoked_at_secs, revocation_seq
                          FROM refresh_tokens WHERE token_hash = ?1",
                         params![old_hash],
                         |r| {
@@ -439,6 +434,7 @@ impl GuardStore {
                                 r.get(5)?,
                                 r.get(6)?,
                                 r.get(7)?,
+                                r.get(8)?,
                             ))
                         },
                     )
@@ -452,6 +448,7 @@ impl GuardStore {
                     issued_at_secs,
                     expires_at,
                     revoked_at,
+                    revocation_seq,
                 )) = row
                 else {
                     return Ok(RefreshOutcome::NotFound);
@@ -478,7 +475,10 @@ impl GuardStore {
                     &user_oid,
                     Some(&client_id),
                     "",
-                    issued_at_secs,
+                    Issued {
+                        at_secs: issued_at_secs,
+                        revocation_seq,
+                    },
                 )?
                 .is_some()
                 {
@@ -487,10 +487,18 @@ impl GuardStore {
                 tx.execute(
                     "INSERT INTO refresh_tokens (
                         token_hash, family_id, tenant_id, client_id, user_oid, scope,
-                        issued_at_secs, expires_at_secs, revoked_at_secs
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
+                        issued_at_secs, expires_at_secs, revoked_at_secs, revocation_seq
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
                     params![
-                        new_hash, family_id, tenant_id, client_id, user_oid, scope, now, new_exp
+                        new_hash,
+                        family_id,
+                        tenant_id,
+                        client_id,
+                        user_oid,
+                        scope,
+                        now,
+                        new_exp,
+                        latest_revocation(tx)?
                     ],
                 )?;
                 Ok(RefreshOutcome::Rotated(RefreshTokenRecord {
@@ -571,9 +579,10 @@ impl GuardStore {
         self.store
             .write(move |tx| -> Result<bool, StoreError> {
                 let updated = tx.execute(
-                    "UPDATE device_codes SET status = ?1, user_oid = ?2
+                    "UPDATE device_codes
+                     SET status = ?1, user_oid = ?2, approved_at_secs = ?4, revocation_seq = ?5
                      WHERE upper(user_code) = ?3 AND status = 'pending' AND expires_at_secs >= ?4",
-                    params![status, oid, uc, now],
+                    params![status, oid, uc, now, latest_revocation(tx)?],
                 )?;
                 Ok(updated > 0)
             })
@@ -596,7 +605,9 @@ impl GuardStore {
                 let outcome = device_code_state(tx, &dc_hash, now)?;
                 if matches!(
                     outcome,
-                    DevicePollOutcome::Approved { .. } | DevicePollOutcome::Denied
+                    DevicePollOutcome::Approved { .. }
+                        | DevicePollOutcome::Denied
+                        | DevicePollOutcome::Revoked
                 ) {
                     tx.execute(
                         "UPDATE device_codes SET status = 'consumed' WHERE device_code_hash = ?1",
@@ -630,10 +641,11 @@ fn device_code_state(
     dc_hash: &str,
     now: i64,
 ) -> Result<DevicePollOutcome, StoreError> {
-    type RowTuple = (String, String, String, String, Option<String>, i64);
+    type RowTuple = (String, String, String, String, Option<String>, i64, Issued);
     let row: Option<RowTuple> = tx
         .query_row(
-            "SELECT tenant_id, client_id, scope, status, user_oid, expires_at_secs
+            "SELECT tenant_id, client_id, scope, status, user_oid, expires_at_secs,
+                    approved_at_secs, revocation_seq
              FROM device_codes WHERE device_code_hash = ?1",
             params![dc_hash],
             |r| {
@@ -644,11 +656,15 @@ fn device_code_state(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    Issued {
+                        at_secs: r.get(6)?,
+                        revocation_seq: r.get(7)?,
+                    },
                 ))
             },
         )
         .optional()?;
-    let Some((tenant_id, client_id, scope, status, user_oid, expires_at)) = row else {
+    let Some((tenant_id, client_id, scope, status, user_oid, expires_at, approved)) = row else {
         return Ok(DevicePollOutcome::NotFound);
     };
     if now > expires_at {
@@ -656,6 +672,12 @@ fn device_code_state(
     }
     Ok(match (status.as_str(), user_oid) {
         ("pending", _) => DevicePollOutcome::Pending,
+        ("approved", Some(user_oid))
+            if revoked_not_before(tx, &tenant_id, &user_oid, Some(&client_id), "", approved)?
+                .is_some() =>
+        {
+            DevicePollOutcome::Revoked
+        }
         ("approved", Some(user_oid)) => DevicePollOutcome::Approved {
             tenant_id,
             client_id,
@@ -665,4 +687,47 @@ fn device_code_state(
         ("approved" | "denied", _) => DevicePollOutcome::Denied,
         _ => DevicePollOutcome::NotFound,
     })
+}
+
+const AUTH_CODE_COLUMNS: &str = "tenant_id, client_id, user_oid, redirect_uri, scope, nonce,
+    code_challenge, code_challenge_method, expires_at_secs, issued_at_secs, revocation_seq,
+    consumed_at_secs";
+
+fn auth_code_row(
+    r: &azuniverse_store::rusqlite::Row<'_>,
+) -> azuniverse_store::rusqlite::Result<(AuthCodeRecord, Issued, Option<i64>)> {
+    Ok((
+        AuthCodeRecord {
+            tenant_id: r.get(0)?,
+            client_id: r.get(1)?,
+            user_oid: r.get(2)?,
+            redirect_uri: r.get(3)?,
+            scope: r.get(4)?,
+            nonce: r.get(5)?,
+            code_challenge: r.get(6)?,
+            code_challenge_method: r.get(7)?,
+            expires_at_secs: r.get(8)?,
+        },
+        Issued {
+            at_secs: r.get(9)?,
+            revocation_seq: r.get(10)?,
+        },
+        r.get(11)?,
+    ))
+}
+
+fn auth_code_revoked(
+    tx: &Transaction<'_>,
+    record: &AuthCodeRecord,
+    issued: Issued,
+) -> Result<bool, StoreError> {
+    Ok(revoked_not_before(
+        tx,
+        &record.tenant_id,
+        &record.user_oid,
+        Some(&record.client_id),
+        "",
+        issued,
+    )?
+    .is_some())
 }
