@@ -15,7 +15,7 @@ use azguard_oidc::oauth::{
 };
 use azuniverse_clock::{Clock, TestClock};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{RuntimeArgs, exec};
+use azuniverse_runtime::{AllowedHost, RuntimeArgs, exec};
 use azuniverse_store::{DiskLayout, Location, Schema, Store, StoreError, StoreOptions};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Parser;
@@ -126,6 +126,14 @@ where
     F: FnOnce(Lab) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    run_with(Vec::new(), test);
+}
+
+fn run_with<F, Fut>(allow_hosts: Vec<AllowedHost>, test: F)
+where
+    F: FnOnce(Lab) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
     disable_seismograph_recording();
     block_on_with(&BootOptions::new("azguard-sql-test"), move |_| async move {
         let runtime = support::resolve(
@@ -144,7 +152,7 @@ where
             managed_identity_secret: Some("test-mi-header".to_owned()),
             managed_identity_roles: Vec::new(),
             graph_shim: true,
-            allow_hosts: Vec::new(),
+            allow_hosts,
             admin_access: Default::default(),
             admin_auth: support::admin_auth(),
             allow_remote_admin_mint: false,
@@ -781,15 +789,63 @@ fn graph_takes_only_tokens_for_graph_or_for_azguard_itself() {
         ];
         assert_eq!(lab.send("GET", "/v1.0/users", &headers, "").await.0, 403);
 
-        // Azguard's address is both the name in the request and the configured URL.
-        for audience in ["http://identity.example.internal", own.as_str()] {
+        // Azguard's address is its own URL, or the name in the request on the port it
+        // listens on, as for a container or Compose service name.
+        let port = lab.addr.port();
+        let named = format!("identity.example.internal:{port}");
+        for audience in [format!("http://{named}"), own.clone()] {
             let auth = bearer(&lab.mint(json!({ "audience": audience })).await);
-            let headers = [
-                ("Authorization", auth.as_str()),
-                ("Host", "identity.example.internal"),
-            ];
+            let headers = [("Authorization", auth.as_str()), ("Host", named.as_str())];
             let (status, reply) = lab.send("GET", "/v1.0/users", &headers, "").await;
             assert_eq!(status, 200, "{audience}: {reply}");
+        }
+
+        // Another port on the same name is another server, whatever `Host` says.
+        let other = if port == 10020 { 10021 } else { 10020 };
+        for (audience, hosts) in [
+            (
+                format!("http://localhost:{other}"),
+                vec![
+                    format!("localhost:{other}"),
+                    format!("localhost:{port}"),
+                    "localhost".to_owned(),
+                    lab.addr.to_string(),
+                ],
+            ),
+            (
+                "http://identity.example.internal".to_owned(),
+                vec!["identity.example.internal".to_owned(), named.clone()],
+            ),
+        ] {
+            let auth = bearer(&lab.mint(json!({ "audience": audience })).await);
+            for host in hosts {
+                let headers = [("Authorization", auth.as_str()), ("Host", host.as_str())];
+                let (status, reply) = lab.send("GET", "/v1.0/users", &headers, "").await;
+                assert_eq!(status, 401, "{audience} with Host {host}: {reply}");
+                assert!(reply.contains("Invalid audience"), "{reply}");
+            }
+        }
+    });
+}
+
+#[test]
+fn graph_takes_tokens_for_the_names_azguard_is_configured_with() {
+    let names =
+        ["identity.example.internal", "login.windows.net"].map(|name| name.parse().expect("name"));
+    run_with(names.to_vec(), |lab| async move {
+        for audience in [
+            "https://identity.example.internal",
+            "http://identity.example.internal:8443/",
+            "https://login.windows.net",
+        ] {
+            let token = lab.mint(json!({ "audience": audience })).await;
+            let token = token["access_token"].as_str().expect("token");
+            let auth = format!("Bearer {token}");
+            for host in [lab.addr.to_string(), "identity.example.internal".to_owned()] {
+                let headers = [("Authorization", auth.as_str()), ("Host", host.as_str())];
+                let (status, reply) = lab.send("GET", "/v1.0/users", &headers, "").await;
+                assert_eq!(status, 200, "{audience} with Host {host}: {reply}");
+            }
         }
     });
 }

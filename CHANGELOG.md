@@ -4,6 +4,21 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `--graph-shim` routes decide Azguard's own address from its configuration and the port it
+  listens on, not from the `Host` header alone. A token for `http://localhost:10020` is now
+  refused on an Azguard listening on another port, whatever `Host` says. Names in
+  `--public-url`, `--tls-host`, `--allow-host` and the certificate count on any port, and a
+  container or Compose service name counts on the port Azguard listens on. Behind a published
+  port that differs from Azguard's, pass `--public-url` with the outside address
+  ([#32](https://github.com/monk-eee/azguard/issues/32)).
+
+### Changed
+
+- For crate users: `HttpState` has a new `own_address` field, built with
+  `http_guard::OwnAddress::new(tls, port)`.
+
 ## [0.4.1] - 2027-01-02
 
 **Upgrading from 0.4.0:** replace the binary or image; flags, ports, data and the admin token

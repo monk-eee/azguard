@@ -226,6 +226,8 @@ pub async fn start_server(
         managed_identity_roles: options.managed_identity_roles.clone(),
         graph_shim: options.graph_shim,
         faults: faults.clone(),
+        own_address: http_guard::OwnAddress::new(is_tls, http_addr.port())
+            .with_names(http_guard::configured_names(options, &certificate_names)),
     });
     let http_router = http_guard::protect(http_router, options, &certificate_names);
 

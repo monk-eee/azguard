@@ -213,6 +213,7 @@ Then:
 
 - **Trust Azguard's certificate** by copying its CA into `/var/opt/mssql/security/ca-certificates/` in the SQL container.
 - **Send `login.windows.net` to Azguard, for the SQL container only.** `CREATE USER ... FROM EXTERNAL PROVIDER` uses that fixed name, so Azguard's certificate must cover it too: with `--tls-generate`, pass `--tls-host login.windows.net` and `--tls-host` with Azguard's own name, or supply a certificate that covers both. Otherwise Azguard answers `login.windows.net` with 403. Signing in doesn't need this.
+- **Graph takes tokens for Azguard's own address.** That is `--public-url`, a name in `--tls-host`, `--allow-host` or Azguard's certificate on any port, or the name the caller used on the port Azguard listens on. If a published container port differs from the one Azguard listens on, pass `--public-url` with the outside address.
 - **Keep Azguard's keys** with `--location`. The engine caches them, so if Azguard restarts with new keys, sign-in fails until SQL restarts.
 
 You don't need to register Azure SQL itself. Azguard names groups `group-<id>`, so use that name in `CREATE USER`. [ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md) lists what is and isn't tested, and [tests/azure-sql](tests/azure-sql/README.md) runs the checks.

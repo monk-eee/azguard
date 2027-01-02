@@ -14,6 +14,7 @@ use crate::http_grants::{
     device_code_post, handle_authorization_code_grant, handle_device_code_grant,
     handle_refresh_token_grant,
 };
+use crate::http_guard::OwnAddress;
 use crate::http_identity::{managed_identity_token, userinfo_root, userinfo_tenant};
 use crate::http_obo::handle_obo_grant;
 use crate::login_ui::{
@@ -56,6 +57,8 @@ pub struct HttpState {
     pub managed_identity_roles: Vec<String>,
     pub graph_shim: bool,
     pub faults: Option<Arc<Faults>>,
+    /// Which addresses the Graph routes treat as Azguard's own audience.
+    pub own_address: OwnAddress,
 }
 
 /// Builds the Axum router serving Entra OIDC, JWKS, OAuth 2.0 token, and Managed Identity routes.
