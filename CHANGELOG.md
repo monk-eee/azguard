@@ -17,6 +17,12 @@ All notable changes to Azguard are documented in this file.
   a new [replay.toml](replay.toml); see
   [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
 
+### Fixed
+
+- `azguard --help` starts with Azguard's own description instead of the description of
+  Azuniverse's shared runtime flags ("Flags shared by every product…"); `azguard -h` was
+  already right. The README's replayed `azguard --help` block now checks that description.
+
 ## [0.4.0] - 2026-12-31
 
 **Upgrading from 0.3.2:** this release is built on Azuniverse 0.4.0 and protects the admin API.

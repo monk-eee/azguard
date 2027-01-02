@@ -290,6 +290,21 @@ fn cli_serve_announces_ephemeral_listeners_and_the_token_on_stdout() {
 }
 
 #[test]
+fn long_help_describes_azguard_itself() {
+    let output = Command::new(azguard_bin())
+        .arg("--help")
+        .output()
+        .expect("run azguard --help");
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.starts_with("Local Microsoft Entra ID authentication emulator built on Azuniverse"),
+        "{help}"
+    );
+    assert!(!help.contains("Flags shared by every product"), "{help}");
+}
+
+#[test]
 fn cli_token_keys_and_ca_subcommands() {
     // 1. `--help` smoke checks for all new subcommands.
     for args in [
