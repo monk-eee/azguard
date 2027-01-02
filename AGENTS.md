@@ -19,8 +19,8 @@ key management, persistence schemas, or authentication boundaries.
 
 ## Rust, Oxidizer, and safety
 
-- Pinned toolchain in [rust-toolchain.toml](rust-toolchain.toml) (`1.100.0`,
-  Rust 2024 edition, MSRV `1.100`), committed `Cargo.lock`, and [deny.toml](deny.toml).
+- Pinned toolchain in [rust-toolchain.toml](rust-toolchain.toml) (`1.101.0`,
+  Rust 2024 edition, MSRV `1.101`), committed `Cargo.lock`, and [deny.toml](deny.toml).
 - `#![forbid(unsafe_code)]`, `clippy::unwrap_used = "deny"`, and
   `clippy::expect_used = "deny"` outside tests in every crate. Never use
   `panic!()` or `todo!()` on normal execution paths.
