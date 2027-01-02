@@ -135,7 +135,7 @@ Every operation is tracked in the canonical conformance manifest [`crates/azguar
   - Above threshold, emits Entra's `_claim_names: {"groups": "src1"}` and `_claim_sources: {"src1": {"endpoint": "..."}}`.
 - **Opt-in Minimal Graph Shim (`--graph-shim`):**
   - `GET /v1.0/me` and `GET /v1.0/users/{id}/memberOf` (and `transitiveMemberOf`) returning seeded persona profile & group memberships so apps resolving group overage or user metadata work offline.
-  - Every Graph route needs a token for Microsoft Graph or for Azguard's own address ([ADR-0005](../adr.d/0005-azure-sql-sign-in.md)), issued in a tenant Azguard holds; any other token gets `401 InvalidAuthenticationToken`.
+  - Every Graph route needs a token for Microsoft Graph or for Azguard's own address ([ADR-0005](../adr.d/0005-azure-sql-sign-in.md)), issued in a tenant Azguard holds; any other token gets `401 InvalidAuthenticationToken`. Azguard's own address comes from its configuration (`--public-url`, and any port on a non-loopback name in `--public-url`, `--tls-host`, `--allow-host` or its certificate) or from the `Host` name on the scheme and port Azguard listens on.
   - Directory contract for other products ([ADR-0006](../adr.d/0006-serve-the-shared-directory-contract.md)): `GET /v1.0/directoryObjects/{id}` and, for a user, group or service principal, `POST .../checkMemberGroups` (at most 20 ids) and `POST .../getMemberGroups` under `/v1.0/directoryObjects/{id}` or `/v1.0/users/{id}`.
 - **Continuous Access Evaluation (CAE) & Revocation:**
   - Admin API `POST /admin/tokens/revoke` (by `oid`, `tid`, `appid`, or `uti`) updates a per-principal `not_before` / revocation event.

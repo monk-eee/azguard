@@ -8,6 +8,7 @@ use azguard::http::HttpState;
 use azguard::http_grants::{
     handle_authorization_code_grant, handle_device_code_grant, handle_refresh_token_grant,
 };
+use azguard::http_guard::OwnAddress;
 use azguard::seed::apply_seed_file;
 use azguard::store::GuardStore;
 use azguard::store_enterprise::RevocationSubject;
@@ -144,6 +145,7 @@ impl Lab {
             managed_identity_roles: Vec::new(),
             graph_shim: false,
             faults: None,
+            own_address: OwnAddress::new(false, 10050),
         };
         Self { clock, state }
     }
