@@ -4,6 +4,9 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+- `azguard.exe` has Windows version details. Its product name, version, description and
+  copyright now show in Windows and in code-signing checks; see [Releasing](CONTRIBUTING.md#releasing).
+
 ## [0.4.1] - 2027-01-02
 
 **Upgrading from 0.4.0:** replace the binary or image; flags, ports, data and the admin token

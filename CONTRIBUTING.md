@@ -86,3 +86,12 @@ pull request.
    [`monk-eee/homebrew-tap`](https://github.com/monk-eee/homebrew-tap) that replaces
    `Formula/azguard.rb` with the release's `azguard.rb` asset. The Release workflow
    generates that formula from the release's `SHA256SUMS` but doesn't push it to the tap.
+
+`azguard.exe` carries a Windows version resource, which code signing and Windows security
+tools read. The [build script](crates/azguard/build.rs) embeds it for Windows targets only,
+using [`winresource`](https://crates.io/crates/winresource) and the resource compiler of the
+Windows SDK. It takes the file and product versions from the crate version and the company
+and copyright from `crates/azguard/LICENSE-MIT`, so they can't drift. The
+[`version_resource` test](crates/azguard/tests/version_resource.rs) reads them back from the
+built executable in the Windows leg of CI. To check a downloaded executable, run
+`(Get-Item azguard.exe).VersionInfo | Format-List` in PowerShell.
