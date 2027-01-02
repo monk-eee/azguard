@@ -19,6 +19,22 @@ All notable changes to Azguard are documented in this file.
 
 ### Fixed
 
+- Tokens for first-party Azure resources are v1.0 from every endpoint, as Entra issues
+  them: Azure Storage, Key Vault, Service Bus, Cache for Redis, Resource Manager and
+  Microsoft Graph join Azure SQL Database, by address or app ID, registered or not
+  ([ADR-0007](docs/adr.d/0007-v1-tokens-for-first-party-azure-resources.md)). Entra
+  picks the version from the resource, not the endpoint. Azguard 0.4.0 issued v2.0
+  tokens for them from the v2.0 token endpoint, Managed Identity, delegated grants and
+  on-behalf-of. The tokens now have `ver` `1.0`, the `<base>/<tenant>/` issuer, and
+  `aud` exactly as requested, so `https://redis.azure.com//.default` and Managed
+  Identity's `resource=https://redis.azure.com/` keep the trailing slash that 0.4.0
+  dropped. Every v1.0 token names its client in `appid` and its user in `upn`, without
+  `azp`, `azpacr` or `preferred_username`. A registered app with
+  `access_token_version = 1` gets the URI it was asked for as `aud`, rather than its
+  client ID, and delegated grants now honour `access_token_version` too. Apps
+  registered with `access_token_version = 2` (the default) keep getting v2.0 tokens.
+  **Resource emulators that trust only the `/v2.0` issuer must also trust
+  `<base>/<tenant>/`**, as the README's interoperability commands show.
 - `azguard --help` starts with Azguard's own description instead of the description of
   Azuniverse's shared runtime flags ("Flags shared by every product…"); `azguard -h` was
   already right. The README's replayed `azguard --help` block now checks that description.

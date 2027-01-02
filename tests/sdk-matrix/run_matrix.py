@@ -7,7 +7,8 @@
 Starts `azguard serve --in-memory` on ephemeral loopback ports, runs an unmodified
 official Azure Identity SDK probe (`dotnet`, `python`, `js`, `java`, `go`) in a
 scrubbed environment with ONLY `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, and
-verifies the returned RS256 JWT header, `kid` against live JWKS, and Entra v2 claims.
+verifies the returned RS256 JWT header, `kid` against live JWKS, and the Entra v1.0 claims
+Entra gives Azure Storage, a first-party resource, from every endpoint.
 """
 
 from __future__ import annotations
@@ -116,6 +117,7 @@ def verify_probe_output(
     expected_kids: set[str],
     expected_aud: str = "https://storage.azure.com",
     expected_tid: str = DEFAULT_TENANT,
+    expected_ver: str = "1.0",
 ) -> list[str]:
     failures: list[str] = []
     if JWT_RE.search(raw_stdout):
@@ -150,6 +152,8 @@ def verify_probe_output(
         failures.append(f"tid mismatch: expected {expected_tid!r}, got {claims.get('tid')!r}")
     if claims.get("aud") != expected_aud:
         failures.append(f"aud mismatch: expected {expected_aud!r}, got {claims.get('aud')!r}")
+    if claims.get("ver") != expected_ver:
+        failures.append(f"ver mismatch: expected {expected_ver!r}, got {claims.get('ver')!r}")
     if claims.get("idtyp") != "app":
         failures.append(f"expected idtyp='app', got {claims.get('idtyp')!r}")
     if not claims.get("oid"):
@@ -286,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=60, check=False)
 
-        expected_issuer = f"http://127.0.0.1:{entra_port}/{DEFAULT_TENANT}/v2.0"
+        expected_issuer = f"http://127.0.0.1:{entra_port}/{DEFAULT_TENANT}/"
         failures = verify_probe_output(result.stdout, args.sdk, expected_issuer, kids)
         if result.returncode != 0:
             failures.insert(0, f"probe exited with code {result.returncode}: {result.stderr.strip()}")

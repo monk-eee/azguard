@@ -3,8 +3,8 @@
 
 use crate::faults::maybe_inject_http_fault;
 use crate::http::{
-    HttpState, internal_error, json_response, now_iso, now_secs, parse_form_urlencoded,
-    resolve_base_url, resource_token_shape, token_issuer,
+    HttpState, fit_claims_to_version, internal_error, json_response, now_iso, now_secs,
+    parse_form_urlencoded, resolve_base_url, resource_token_shape, token_issuer,
 };
 use crate::store::{ApplicationRecord, TenantRecord, UserRecord};
 use crate::store_grants::{AuthCodeOutcome, DevicePollOutcome, RefreshOutcome};
@@ -16,8 +16,8 @@ use azguard_oidc::claims::{
     mint_rs256_id_token, mint_rs256_jwt,
 };
 use azguard_oidc::oauth::{
-    AZURE_SQL_APP_ID, DeviceAuthorizationResponse, OAuthErrorBody, TokenResponse, constant_time_eq,
-    is_azure_sql, verify_pkce_s256,
+    DeviceAuthorizationResponse, OAuthErrorBody, TokenResponse, constant_time_eq,
+    first_party_v1_app_id, verify_pkce_s256,
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -525,6 +525,7 @@ async fn issue_user_token_response(
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };
+    fit_claims_to_version(&mut access_claims, version);
     let member_of_url = format!("{base_trimmed}/v1.0/users/{}/memberOf", user.oid);
     apply_group_overage(
         &mut access_claims,
@@ -618,6 +619,7 @@ async fn resolve_user_target(
     let mut aud = caller.client_id.clone();
     let mut version = TokenVersion::V2;
     let mut api_selected = false;
+    let mut first_party: Option<&str> = None;
     let mut delegated = Vec::new();
 
     for &sc in scopes {
@@ -631,27 +633,29 @@ async fn resolve_user_target(
                 .await
                 .ok()
                 .flatten();
-            if is_azure_sql(prefix) {
+            if let Some(app_id) = first_party_v1_app_id(prefix) {
                 // A token has one audience, and another requested API keeps it.
-                if api_selected {
+                if api_selected || first_party.is_some_and(|id| id != app_id) {
                     continue;
                 }
+                first_party = Some(app_id);
                 resource_client_id =
-                    registered.map_or_else(|| AZURE_SQL_APP_ID.to_owned(), |app| app.client_id);
-                (aud, version) = resource_token_shape(prefix, aud, version);
+                    registered.map_or_else(|| app_id.to_owned(), |app| app.client_id);
+                (aud, version) = resource_token_shape(prefix, aud, TokenVersion::V1);
             } else if let Some(res_app) = registered {
-                if version == TokenVersion::V1 {
-                    // Azure SQL came first: drop its audience, version and permissions.
-                    version = TokenVersion::V2;
+                if first_party.take().is_some() {
+                    // A first-party resource came first: drop its permissions.
                     delegated.clear();
                 }
                 api_selected = true;
                 resource_client_id = res_app.client_id.clone();
-                aud = if prefix.starts_with("api://") {
+                let registered_aud = if prefix.starts_with("api://") {
                     prefix.to_owned()
                 } else {
                     res_app.client_id
                 };
+                (aud, version) =
+                    resource_token_shape(prefix, registered_aud, res_app.access_token_version);
             }
             if perm != ".default" && !perm.is_empty() {
                 delegated.push(perm.to_owned());
