@@ -47,9 +47,13 @@ accepts Azguard identities, but only with a proxy supplying what Azguard lacked:
    `$select` comes back as null. Graph routes alone accept a token with no scheme.
 7. Accept only tokens for Microsoft Graph or for Azguard itself on Graph routes. The
    engine asks for a token for `https://<azguard host>`, so Azguard's own address
-   counts: the configured public URL, or the name in the request's `Host` header. An
-   app registered with one of those addresses gets its client ID as the audience, and
-   that counts too.
+   counts. Azguard decides it from its configuration and the port it listens on: the
+   configured public URL; a name in `--public-url`, `--tls-host`, `--allow-host` or
+   its certificate, on any port; or the name in the request's `Host` header, only
+   with Azguard's scheme and the port it listens on. Loopback names count only in the
+   last way, because certificates often hold `localhost` and another server may listen
+   there. An app registered with one of those addresses gets its client ID as the
+   audience, and that counts too.
 8. Issue v1.0 tokens for Azure SQL from `/admin/tokens/mint` unless the request sets
    `version`.
 
@@ -79,11 +83,14 @@ Consequences:
   now applied, and an unsupported one returns 400.
 - Azguard names groups `group-<id>`, so `CREATE USER` must use that name.
 - Apps that call Graph routes with a token for another service now get 401.
-- The `Host` header decides part of the audience check. A caller can name another
-  service there and present that service's token. The listener refuses public names
-  such as `vault.azure.net` unless they are configured, but accepts private names such
-  as `vault.internal`, and loopback with another port, such as `localhost:10020`.
-  [Issue #32](https://github.com/monk-eee/azguard/issues/32) tracks narrowing this.
+- The `Host` header used to decide part of the audience check on its own, so a caller
+  could present a token for `localhost:10020` or `vault.internal` by naming it there.
+  [Issue #32](https://github.com/monk-eee/azguard/issues/32) narrowed this: a name in
+  `Host` now counts only on the port Azguard listens on. A token for another port on a
+  loopback name is refused whatever `Host` says. A private name such as
+  `vault.internal` still counts on Azguard's own port, where it can only mean Azguard.
+  Behind a published container port that differs from Azguard's, the outside address
+  counts only if it is configured, for example with `--public-url`.
 
 ## Verification criteria
 

@@ -57,22 +57,22 @@ pub(crate) async fn authenticate(
 }
 
 /// Whether the token's audience is Microsoft Graph or Azguard's own address, which is what the
-/// Azure SQL engine asks for.
+/// Azure SQL engine asks for. Azguard's address is its configured URL or names, or the name in
+/// `Host` on the port it listens on.
 async fn is_for_graph(
     state: &HttpState,
     headers: &HeaderMap,
     claims: &EntraClaims,
 ) -> Result<bool, Response<Body>> {
-    let own = [
-        resolve_base_url(state, headers),
-        state.default_base_url.clone(),
-    ];
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
     let names_graph = |uri: &str| {
-        let uri = uri.trim_end_matches('/');
-        own.iter()
-            .map(String::as_str)
-            .chain([GRAPH_AUDIENCE])
-            .any(|known| uri.eq_ignore_ascii_case(known.trim_end_matches('/')))
+        let trimmed = uri.trim_end_matches('/');
+        [GRAPH_AUDIENCE, state.default_base_url.as_str()]
+            .iter()
+            .any(|known| trimmed.eq_ignore_ascii_case(known.trim_end_matches('/')))
+            || state.own_address.is_own(uri, host)
     };
     if claims.aud.eq_ignore_ascii_case(GRAPH_APP_ID) || names_graph(&claims.aud) {
         return Ok(true);
