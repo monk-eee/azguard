@@ -18,7 +18,7 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Status
 
-**[`v0.4.0`](https://github.com/monk-eee/azguard/releases/tag/v0.4.0) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.4.0`, and 6 signed native binaries on GitHub Releases).** `main` has changes not yet released; see the [changelog](CHANGELOG.md#unreleased).
+**[`v0.4.1`](https://github.com/monk-eee/azguard/releases/tag/v0.4.1) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.4.1`, and 6 signed native binaries on GitHub Releases).**
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
@@ -46,7 +46,7 @@ Or run the multi-arch distroless container from GHCR (no Rust toolchain required
 docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 \
   --mount type=bind,source="$PWD/admin-token",target=/run/admin-token,readonly \
   --env AZGUARD_ADMIN_TOKEN_FILE=/run/admin-token \
-  ghcr.io/monk-eee/azguard:0.4.0
+  ghcr.io/monk-eee/azguard:0.4.1
 ```
 
 Or run from source:
@@ -97,7 +97,7 @@ curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10050/contoso.local/v2.0/.well-
 eval "$(azguard env)"
 ```
 
-`serve` prints where it listens and where it wrote the admin token on standard output. This is on `main` and not yet released: `v0.4.0` reports the listeners and the token's location only in its log on standard error. `/readyz` and `/healthz` on the admin port need no token, and neither does OpenID discovery on `10050`:
+`serve` prints where it listens and where it wrote the admin token on standard output (since `v0.4.1`; `v0.4.0` reports them only in its log on standard error). `/readyz` and `/healthz` on the admin port need no token, and neither does OpenID discovery on `10050`:
 
 <!-- replay -->
 ```console
@@ -153,7 +153,7 @@ Here `<v1>` is `http://127.0.0.1:10050/<tenant>/` and `<v2>` is `http://127.0.0.
 | **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.7.0` |
 | **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.3.0` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.3.0` |
-| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.4.0` |
+| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.4.1` |
 | **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.2.0` |
 | **[Azforge](https://github.com/monk-eee/azforge)** | GitHub and Azure Repos (Git over HTTP and REST APIs) | `10070` Git and APIs, `10071` admin | `v0.1.7` |
 | **[Azredit](https://github.com/monk-eee/azredit)** | Azure Cache for Redis (Redis 6.0.20 fork, container only) | `6380` TLS | `v0.1.0` |
@@ -229,7 +229,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       azguard:
-        image: ghcr.io/monk-eee/azguard:0.4.0
+        image: ghcr.io/monk-eee/azguard:0.4.1
         ports:
           - 10050:10050
           - 10051:10051
@@ -259,7 +259,7 @@ pool:
 resources:
   containers:
     - container: azguard
-      image: ghcr.io/monk-eee/azguard:0.4.0
+      image: ghcr.io/monk-eee/azguard:0.4.1
       ports:
         - 10050:10050
         - 10051:10051

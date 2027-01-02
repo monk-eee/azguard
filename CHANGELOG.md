@@ -4,6 +4,15 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-02
+
+**Upgrading from 0.4.0:** replace the binary or image; flags, ports, data and the admin token
+are unchanged. Tokens for first-party Azure resources (Storage, Key Vault, Service Bus, Cache
+for Redis, Resource Manager, Microsoft Graph) are now v1.0 tokens with the `<base>/<tenant>/`
+issuer, as Entra issues them, so an emulator that trusts only the `/v2.0` issuer must also
+trust `<base>/<tenant>/`. Every Azuniverse family product's documented setup already trusts
+both.
+
 ### Added
 
 - `serve` prints where it listens and where the admin token is on standard output, once it is
