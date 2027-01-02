@@ -211,7 +211,7 @@ async fn admin_revoke_token(State(state): State<AdminExtState>, body: Body) -> R
     };
     let nbf = req
         .not_before_secs
-        .unwrap_or_else(|| state.clock.now_millis() / 1000);
+        .unwrap_or(state.clock.now_millis() / 1000);
     match state
         .store
         .record_revocation(
