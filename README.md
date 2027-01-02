@@ -18,7 +18,7 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Status
 
-**[`v0.4.1`](https://github.com/monk-eee/azguard/releases/tag/v0.4.1) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.4.1`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.5.0`](https://github.com/monk-eee/azguard/releases/tag/v0.5.0) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.5.0`, and 6 signed native binaries on GitHub Releases).**
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
@@ -46,7 +46,7 @@ Or run the multi-arch distroless container from GHCR (no Rust toolchain required
 docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 \
   --mount type=bind,source="$PWD/admin-token",target=/run/admin-token,readonly \
   --env AZGUARD_ADMIN_TOKEN_FILE=/run/admin-token \
-  ghcr.io/monk-eee/azguard:0.4.1
+  ghcr.io/monk-eee/azguard:0.5.0
 ```
 
 Or run from source:
@@ -232,7 +232,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       azguard:
-        image: ghcr.io/monk-eee/azguard:0.4.1
+        image: ghcr.io/monk-eee/azguard:0.5.0
         ports:
           - 10050:10050
           - 10051:10051
@@ -262,7 +262,7 @@ pool:
 resources:
   containers:
     - container: azguard
-      image: ghcr.io/monk-eee/azguard:0.4.1
+      image: ghcr.io/monk-eee/azguard:0.5.0
       ports:
         - 10050:10050
         - 10051:10051

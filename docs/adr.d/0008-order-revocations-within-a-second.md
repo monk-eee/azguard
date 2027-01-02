@@ -1,6 +1,6 @@
 # ADR-0008: Order revocations within a second by sequence number
 
-- **Status:** Proposed
+- **Status:** Accepted
 
 ## Context
 
@@ -67,6 +67,13 @@ one more read of the largest revocation `id`.
 - `a_revocation_stops_refresh_tokens_from_the_same_second_but_not_new_ones` in
   [single_use.rs](../../crates/azguard/tests/single_use.rs) still passes without the
   0.3.2 adjustment.
+
+## Acceptance
+
+Accepted on 2027-01-02 and released in 0.5.0. Both verification criteria are met by
+[#55](https://github.com/monk-eee/azguard/pull/55), merged with every check green: the
+same-second test fails on the code before the change and passes after it, and the refresh
+token test passes without the 0.3.2 adjustment.
 
 ## Rollout and rollback
 

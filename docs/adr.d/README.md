@@ -25,4 +25,4 @@ Keep each status identical here and in the record. The
 | [ADR-0005: Azure SQL Database sign-in](0005-azure-sql-sign-in.md) | Accepted |
 | [ADR-0006: Serve the shared directory contract](0006-serve-the-shared-directory-contract.md) | Accepted |
 | [ADR-0007: v1.0 access tokens for first-party Azure resources](0007-v1-tokens-for-first-party-azure-resources.md) | Accepted |
-| [ADR-0008: Order revocations within a second by sequence number](0008-order-revocations-within-a-second.md) | Proposed |
+| [ADR-0008: Order revocations within a second by sequence number](0008-order-revocations-within-a-second.md) | Accepted |
