@@ -29,6 +29,8 @@ accepts Azguard identities, but only with a proxy supplying what Azguard lacked:
    v1.0 tokens with the audience `https://database.windows.net/`. **Other resources
    keep their current audience**, because the other `az*` emulators rely on it. A
    sign-in that asks for Azure SQL and another registered API gets that API's token.
+   [ADR-0007](0007-v1-tokens-for-first-party-azure-resources.md) later extended the
+   v1.0 rule to the other first-party Azure resources.
 3. Honour a registered resource's `access_token_version` in managed identity tokens.
 4. Return Entra's v1.0 response from `/oauth2/token` for client credentials: numbers as
    strings, plus `expires_on`, `not_before` and `resource`.

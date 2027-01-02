@@ -41,6 +41,53 @@ pub fn is_azure_sql(resource: &str) -> bool {
 pub const GRAPH_APP_ID: &str = "00000003-0000-0000-c000-000000000000";
 /// Microsoft Graph's address, which Entra also uses as a token audience.
 pub const GRAPH_AUDIENCE: &str = "https://graph.microsoft.com";
+/// Azure Cache for Redis's application ID in every Entra tenant.
+pub const AZURE_REDIS_APP_ID: &str = "acca5fbb-b7e4-4009-81f1-37e38fd66d78";
+/// Address clients ask Entra for when they sign in to Azure Cache for Redis.
+pub const AZURE_REDIS_RESOURCE: &str = "https://redis.azure.com";
+
+/// First-party Azure resource APIs, as application ID and address. Their apps leave
+/// `accessTokenAcceptedVersion` unset, so Entra gives them v1.0 access tokens from every endpoint.
+const FIRST_PARTY_V1_RESOURCES: [(&str, &str); 8] = [
+    (AZURE_SQL_APP_ID, AZURE_SQL_AUDIENCE),
+    (
+        "e406a681-f3d4-42a8-90b6-c2b029497af1",
+        "https://storage.azure.com",
+    ),
+    (
+        "cfa8b339-82a2-471a-a3c9-0fc0be7a4093",
+        "https://vault.azure.net",
+    ),
+    (
+        "80369ed6-5f11-4dd9-bef3-692475845e77",
+        "https://servicebus.azure.net",
+    ),
+    (AZURE_REDIS_APP_ID, AZURE_REDIS_RESOURCE),
+    (
+        "797f4846-ba00-4fd7-ba43-dac1f8f63013",
+        "https://management.azure.com",
+    ),
+    (
+        "797f4846-ba00-4fd7-ba43-dac1f8f63013",
+        "https://management.core.windows.net",
+    ),
+    (GRAPH_APP_ID, GRAPH_AUDIENCE),
+];
+
+/// The application ID of the first-party Azure resource `resource` names, by ID or address, if
+/// Entra gives that resource v1.0 access tokens. Azure SQL Database, Storage, Key Vault, Service
+/// Bus, Cache for Redis, Resource Manager and Microsoft Graph are covered.
+#[must_use]
+pub fn first_party_v1_app_id(resource: &str) -> Option<&'static str> {
+    let address = resource.trim_end_matches('/');
+    FIRST_PARTY_V1_RESOURCES
+        .iter()
+        .find(|(app_id, uri)| {
+            resource.eq_ignore_ascii_case(app_id)
+                || address.eq_ignore_ascii_case(uri.trim_end_matches('/'))
+        })
+        .map(|(app_id, _)| *app_id)
+}
 
 /// Entra v1.0 token response (`POST /{tenant}/oauth2/token`), which sends numbers as strings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,6 +363,16 @@ pub fn extract_resource_from_scope(scope: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+/// The resource a `scope` or `resource` parameter names, as the client wrote it. Only the
+/// `/.default` suffix goes, so `https://redis.azure.com//.default` names `https://redis.azure.com/`.
+/// A v1.0 access token's `aud` is this string.
+#[must_use]
+pub fn requested_resource(scope: &str) -> Option<&str> {
+    let first = scope.split_whitespace().next()?;
+    let resource = first.strip_suffix("/.default").unwrap_or(first);
+    (!resource.trim_end_matches('/').is_empty()).then_some(resource)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +391,15 @@ mod tests {
             extract_resource_from_scope("https://storage.azure.com/.default"),
             Some("https://storage.azure.com")
         );
+        assert_eq!(
+            requested_resource("https://redis.azure.com//.default"),
+            Some("https://redis.azure.com/")
+        );
+        assert_eq!(
+            requested_resource("https://redis.azure.com/"),
+            Some("https://redis.azure.com/")
+        );
+        assert_eq!(requested_resource("//.default"), None);
         assert!(constant_time_eq(b"secret-123", b"secret-123"));
         assert!(!constant_time_eq(b"secret-123", b"secret-124"));
         assert!(!constant_time_eq(b"secret-123", b"short"));

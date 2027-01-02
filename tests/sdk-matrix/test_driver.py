@@ -43,11 +43,12 @@ class MatrixDriverTests(unittest.TestCase):
                 "token_sha256": "a" * 64,
                 "header": {"alg": "RS256", "kid": "azg-1"},
                 "claims": {
-                    "iss": f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/v2.0",
+                    "iss": f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/",
                     "tid": run_matrix.DEFAULT_TENANT,
                     "aud": "https://storage.azure.com",
                     "idtyp": "app",
                     "oid": "00000000-0000-4000-8000-000000000002",
+                    "ver": "1.0",
                 },
             }
         )
@@ -55,7 +56,7 @@ class MatrixDriverTests(unittest.TestCase):
             run_matrix.verify_probe_output(
                 valid,
                 "python",
-                f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/v2.0",
+                f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/",
                 {"azg-1"},
             ),
             [],
@@ -69,7 +70,7 @@ class MatrixDriverTests(unittest.TestCase):
                 "token_sha256": "a" * 64,
                 "header": {"alg": "ES256", "kid": "unknown"},
                 "claims": {
-                    "iss": f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/v2.0",
+                    "iss": f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/",
                     "tid": run_matrix.DEFAULT_TENANT,
                     "aud": "https://storage.azure.com",
                     "idtyp": "app",
@@ -79,12 +80,13 @@ class MatrixDriverTests(unittest.TestCase):
         failures = run_matrix.verify_probe_output(
             bad,
             "python",
-            f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/v2.0",
+            f"http://127.0.0.1:10050/{run_matrix.DEFAULT_TENANT}/",
             {"azg-1"},
         )
         self.assertTrue(any("RS256" in f for f in failures))
         self.assertTrue(any("kid" in f for f in failures))
         self.assertTrue(any("oid" in f for f in failures))
+        self.assertTrue(any("ver" in f for f in failures))
 
 
 if __name__ == "__main__":

@@ -2,8 +2,11 @@
 
 Verifies that unmodified official Azure Identity SDKs across **`.NET`**,
 **`Python`**, **`JavaScript`**, **`Java`**, and **`Go`** acquire valid
-**RS256** Entra v2.0 tokens from `azguard serve --in-memory` in a scrubbed
-environment using only `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`.
+**RS256** Entra tokens from `azguard serve --in-memory` in a scrubbed
+environment using only `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`. The probes ask for
+Azure Storage, so the driver expects the v1.0 token Entra issues for it: `ver` `1.0`
+and the `/<tenant>/` issuer
+([ADR-0007](../../docs/adr.d/0007-v1-tokens-for-first-party-azure-resources.md)).
 
 Run offline driver tests:
 
