@@ -3,6 +3,8 @@
 //! replay family revocation, Device Code flow, and Logout.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod support;
+
 use azguard::seed::apply_seed_str;
 use azguard::{RunningServer, ServerOptions, start_server};
 use azguard_oidc::claims::{IdTokenClaims, compute_at_hash, verify_rs256_jwt};
@@ -11,8 +13,8 @@ use azguard_oidc::oauth::{
     DEVICE_CODE_GRANT_TYPE, DeviceAuthorizationResponse, OAuthErrorBody, TokenResponse,
 };
 use azuniverse_clock::{Clock, TestClock};
+use azuniverse_runtime::RuntimeArgs;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
-use azuniverse_runtime::{RuntimeArgs, RuntimeDefaults};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Parser;
 use serde_json::json;
@@ -76,13 +78,7 @@ fn boot_test<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {
 
 async fn start_interactive_server(frozen_secs: u64) -> (RunningServer, Arc<TestClock>) {
     let cli = DummyCli::parse_from(["azguard", "--in-memory", "--admin-port", "0"]);
-    let runtime = cli
-        .runtime
-        .resolve(&RuntimeDefaults {
-            admin_port: 0,
-            location: std::path::PathBuf::from("./data"),
-        })
-        .expect("runtime");
+    let runtime = support::resolve(cli.runtime);
     let test_clock = Arc::new(TestClock::frozen(
         SystemTime::UNIX_EPOCH + Duration::from_secs(frozen_secs),
     ));
@@ -99,8 +95,9 @@ async fn start_interactive_server(frozen_secs: u64) -> (RunningServer, Arc<TestC
         graph_shim: false,
         allow_hosts: Vec::new(),
         admin_access: Default::default(),
+        admin_auth: support::admin_auth(),
         allow_remote_admin_mint: false,
-        host_admin_url: None,
+        host_admin: None,
         shutdown_on_stdin_eof: false,
     };
     let srv = start_server(&opts, clock, Some(test_clock.clone()))
@@ -126,6 +123,9 @@ async fn http_raw(
     }
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if let Some(bearer) = support::admin_authorization(path, headers) {
+        req.push_str(&format!("Authorization: {bearer}\r\n"));
     }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes()).await.expect("write head");

@@ -16,7 +16,7 @@ Azguard is an open-source, single-binary Rust emulator for **Microsoft Entra ID 
 
 Applications keep their real production authentication middleware and SDKs — **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`), `Microsoft.Identity.Web`, MSAL (`.NET`, `Python`, `JavaScript`, `Java`, `Go`), `Azure.Identity` (`DefaultAzureCredential`), and custom RS256 JWKS validators — and point their `Instance` / `Authority` / `IDENTITY_ENDPOINT` configuration at Azguard.
 
-Azguard builds on pinned `azuniverse-*` (`=0.3.9`) platform crates for CLI plumbing, `arty` runtime bootstrap, admin/health/metrics server, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, request tracing/redaction, SQLite WAL storage, and host discovery. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
+Azguard builds on pinned `azuniverse-*` (`=0.4.0`) platform crates for CLI plumbing, `arty` runtime bootstrap, admin/health/metrics server, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, request tracing/redaction, SQLite WAL storage, and host discovery. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
 
 ---
 
@@ -102,7 +102,7 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
   - Azure SQL Database always gets v1.0 tokens with `aud` = `https://database.windows.net/`, registered or not.
 - **Azure Managed Identity & Workload Identity:**
   - App Service Managed Identity endpoint (`GET /metadata/identity/oauth2/token?api-version=2019-08-01&resource=...` with `X-IDENTITY-HEADER` and optional `client_id` / `mi_res_id` selecting among seeded managed identities), issuing RS256 Entra tokens with that identity's `oid`, `appid`/`azp`, and granted `roles` on the target resource.
-  - CLI helper `azguard token mint` and admin endpoint `POST /admin/tokens/mint` (loopback-only) for black-box test runners like Smokey to request typed app/user tokens for any seeded persona or service principal without hardcoding secrets.
+  - CLI helper `azguard token mint` and admin endpoint `POST /admin/tokens/mint` (admin token required; remote calls need `--allow-remote-admin-mint`) for black-box test runners like Smokey to request typed app/user tokens for any seeded persona or service principal without hardcoding secrets.
   - Optional AKS Workload Identity helper writing a signed OIDC federated token file (`AZURE_FEDERATED_TOKEN_FILE`) accepted by Azguard's `client_assertion` flow.
 - **Seeding, TLS & CLI:**
   - Idempotent `--seed azguard.toml` via `azuniverse-seed`.
@@ -134,7 +134,8 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
   - Above threshold, emits Entra's `_claim_names: {"groups": "src1"}` and `_claim_sources: {"src1": {"endpoint": "..."}}`.
 - **Opt-in Minimal Graph Shim (`--graph-shim`):**
   - `GET /v1.0/me` and `GET /v1.0/users/{id}/memberOf` (and `transitiveMemberOf`) returning seeded persona profile & group memberships so apps resolving group overage or user metadata work offline.
-  - Every Graph route needs a token for Microsoft Graph or for Azguard's own address ([ADR-0005](../adr.d/0005-azure-sql-sign-in.md)).
+  - Every Graph route needs a token for Microsoft Graph or for Azguard's own address ([ADR-0005](../adr.d/0005-azure-sql-sign-in.md)), issued in a tenant Azguard holds; any other token gets `401 InvalidAuthenticationToken`.
+  - Directory contract for other products ([ADR-0006](../adr.d/0006-serve-the-shared-directory-contract.md)): `GET /v1.0/directoryObjects/{id}` and, for a user, group or service principal, `POST .../checkMemberGroups` (at most 20 ids) and `POST .../getMemberGroups` under `/v1.0/directoryObjects/{id}` or `/v1.0/users/{id}`.
 - **Continuous Access Evaluation (CAE) & Revocation:**
   - Admin API `POST /admin/tokens/revoke` (by `oid`, `tid`, `appid`, or `uti`) updates a per-principal `not_before` / revocation event.
   - Supports `claims` parameter challenges and `WWW-Authenticate` CAE challenge helpers + `xms_cc: ["CP1"]` token capability tracking.
@@ -165,7 +166,7 @@ MISE 2.x / Microsoft.Identity.Web / MSAL / Azure.Identity / Rust Entra validator
                                        |
                        +---------------+---------------+
                        |                               |
-                 azguard-oidc                 azuniverse-* (=0.3.9)
+                 azguard-oidc                 azuniverse-* (=0.4.0)
            (sans-I/O Entra protocol,    (runtime, clock, store, tls, faults,
             claims, PKCE, AADSTS)        trace, seed, discovery, testkit, bench)
 ```
@@ -184,20 +185,20 @@ Azguard reserves the **`10050` block** in the Azuniverse port registry (all over
 | Port | Flag | Protocol / Role |
 | --- | --- | --- |
 | `10050` | `--port` | Entra OIDC / OAuth 2.0 / Managed Identity HTTP or HTTPS listener (bind `443` in containers when serving strict no-port HTTPS validators like `Docs.rTaxonomyService`). |
-| `10051` | `--admin-port` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/faults/*`, `/admin/keys/rotate`, `/admin/tokens/mint`, `/admin/tokens/revoke`, optional `/ui`). |
+| `10051` | `--admin-port` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/faults/*`, `/admin/keys/rotate`, `/admin/tokens/mint`, `/admin/tokens/revoke`, optional `/ui`). Every route except `/healthz` and `/readyz` needs `Authorization: Bearer <admin token>`; on `127.0.0.1` unless `--bind` is loopback or `--admin-bind same`. |
 
 ### FSTOP contract (`entra-auth/v1`)
 
 An FSTOP pack adds an `azguard` component providing `entra-auth/v1` (OIDC authority URL, managed-identity endpoint + header, admin URL, and optional local CA PEM):
 - **`.NET` services (MISE 2.x):** override `AzureAd__InboundPolicies__<i>__Instance=http://azguard:10050/` (or `https://azguard/` with `SSL_CERT_FILE` trusting the Azguard CA) and set `IDENTITY_ENDPOINT` + `IDENTITY_HEADER` for outbound `DefaultAzureCredential`.
 - **Rust services (e.g., `Docs.rTaxonomyService`):** run `TAXONOMY_AUTH=entra` against `https://azguard/{tid}/discovery/v2.0/keys` with the Azguard CA mounted into the container trust store.
-- **Smokey / FSTOP test runners:** call `POST http://azguard:10051/admin/tokens/mint` (or `client_credentials`) to obtain signed RS256 app/user tokens for each role and assert `401`, `403`, and `200` parity across providers.
+- **Smokey / FSTOP test runners:** call `POST http://azguard:10051/admin/tokens/mint` with the admin token from the file named by `AZGUARD_ADMIN_TOKEN_FILE` (or use `client_credentials`) to obtain signed RS256 app/user tokens for each role and assert `401`, `403`, and `200` parity across providers.
 
 ---
 
 ## 8. Persistence model (SQLite WAL)
 
-Backed by `azuniverse-store` (`=0.3.9`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`):
+Backed by `azuniverse-store` (`=0.4.0`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`):
 
 - `signing_keys`: `(kid, alg, state [active|verify_only|retired], pkcs8_der_or_path, n_b64, e_b64, x5t, created_at_ms, retired_at_ms)`.
 - `tenants`: `(tenant_id, name, domain, default_token_ttl_secs, default_refresh_ttl_secs)`.
@@ -268,7 +269,8 @@ scopes = ["access_as_user"]
 ## 10. Local safety and explicit non-goals
 
 ### Safety rules (non-negotiable)
-- **Loopback by default:** binds `127.0.0.1` unless `--bind` says otherwise. `--test-clock` and `--fault-injection` always refuse a non-loopback bind. Admin changes, including `/admin/tokens/mint`, need `--allow-remote-admin-mint` there.
+- **Loopback by default:** binds `127.0.0.1` unless `--bind` says otherwise. With a non-loopback `--bind`, the admin listener stays on `127.0.0.1` unless `--admin-bind same` or `AZGUARD_ADMIN_BIND=same` ([Azuniverse ADR-0018](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0018-give-the-admin-listener-its-own-address.md)). `--test-clock` and `--fault-injection` always refuse a non-loopback listener. Admin changes, including `/admin/tokens/mint`, need `--allow-remote-admin-mint` when the admin listener isn't loopback; with a non-loopback `--bind` and no `--admin-bind` choice, that flag stops the start.
+- **Admin token:** every admin route except `/healthz` and `/readyz` needs `Authorization: Bearer <token>` ([Azuniverse ADR-0031](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0031-authenticate-the-admin-api.md)). `serve` reads it from `--admin-token-file`, `AZGUARD_ADMIN_TOKEN_FILE` or `AZGUARD_ADMIN_TOKEN` (both variables, or a blank or invalid value, stop the start), or generates one into `<location>/admin-token` (a private temporary folder with `--in-memory`) and logs the file, never the token. The Entra, OIDC, OAuth 2.0 and Managed Identity endpoints on the data listener don't use it. Registration with an `azuniverse` host sends the host's token from `AZUNIVERSE_ADMIN_TOKEN_FILE` or `AZUNIVERSE_ADMIN_TOKEN` and announces Azguard's own token; if the host's token can't be read, Azguard warns and runs standalone.
 - **Admin changes:** POSTs that change state must send `Content-Type: application/json`.
 - **Admin callers:** the admin listener refuses requests from other websites. On loopback it answers loopback names; on any other address it also answers IP addresses, single-label names and private suffixes. `--allow-admin-host` adds names.
 - **Host names:** the sign-in and token listener answers local, private and configured names only (`--public-url`, `--tls-host`, `--allow-host`, and the names in a supplied certificate). It checks `Origin` only for `POST /device`, which must come from its own address or `--public-url`, because web apps on other origins sign in through the rest.

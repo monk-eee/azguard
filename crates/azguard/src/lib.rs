@@ -7,6 +7,7 @@ pub mod cli_ops;
 mod client_auth;
 pub mod conformance;
 pub mod faults;
+pub mod graph_directory;
 pub mod graph_shim;
 pub mod host_reg;
 pub mod http;
@@ -25,17 +26,20 @@ pub mod tls;
 
 use crate::admin_ext::{AdminExtState, admin_ext_router};
 use crate::faults::faults_admin_router;
+pub use crate::host_reg::HostAdmin;
 use crate::host_reg::HostRegistration;
 use crate::http::{HttpState, build_http_router};
 use crate::store::GuardStore;
 use crate::tls::{TlsBundle, prepare_tls};
 use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_runtime::{
-    Admin, AdminAccess, AllowedHost, HealthRegistry, PanicGuard, RuntimeConfig, Shutdown,
-    TlsListener, bind_admin, exec, serve_admin_guarded, serve_arty_guarded, shutdown_on_signal,
+    Admin, AdminAccess, AdminAuth, AdminTokenSource, AllowedHost, HealthRegistry, PanicGuard,
+    RuntimeConfig, Shutdown, TlsListener, bind_admin, exec, serve_admin_guarded,
+    serve_arty_guarded, shutdown_on_signal,
 };
 use azuniverse_store::{DiskLayout, Location};
 use ohno::{AppError, IntoAppError as _};
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,9 +73,13 @@ pub struct ServerOptions {
     pub allow_hosts: Vec<AllowedHost>,
     /// Who may call the admin listener.
     pub admin_access: AdminAccess,
+    /// The bearer token every admin route except `/healthz` and `/readyz` requires, from
+    /// [`RuntimeConfig::load_admin_token`]; for `--in-memory` it also owns the temporary
+    /// token folder.
+    pub admin_auth: AdminAuth,
     pub allow_remote_admin_mint: bool,
-    /// Optional supervising `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`).
-    pub host_admin_url: Option<String>,
+    /// Optional supervising `azuniverse` host to register with (`AZUNIVERSE_ADMIN_URL`).
+    pub host_admin: Option<HostAdmin>,
     pub shutdown_on_stdin_eof: bool,
 }
 
@@ -109,12 +117,14 @@ impl RunningServer {
 ///
 /// # Errors
 ///
-/// Returns [`AppError`] if storage, seeding, TLS preparation, or socket binding fails.
+/// Returns [`AppError`] if storage, seeding, TLS preparation, or socket binding fails, or if
+/// `--allow-remote-admin-mint` is given with a non-loopback `--bind` but no `--admin-bind`.
 pub async fn start_server(
     options: &ServerOptions,
     clock: Arc<dyn Clock>,
     test_clock: Option<Arc<TestClock>>,
 ) -> Result<RunningServer, AppError> {
+    check_remote_admin_mint(&options.runtime, options.allow_remote_admin_mint)?;
     let location = match &options.runtime.location {
         Some(dir) => Location::Disk(DiskLayout {
             directory: dir.clone(),
@@ -251,6 +261,15 @@ pub async fn start_server(
     let admin_addr = admin_listener
         .local_addr()
         .into_app_err("failed to inspect Azguard admin address")?;
+    options.runtime.log_admin_address(admin_addr);
+    // Remote admin changes follow the admin address, not `--bind` (azuniverse ADR-0018).
+    let admin_on_loopback = options.runtime.admin_addr.ip().is_loopback();
+    if options.allow_remote_admin_mint && admin_on_loopback {
+        info!(
+            %admin_addr,
+            "--allow-remote-admin-mint has no effect: the admin API listens on loopback only"
+        );
+    }
 
     let unknown = store.keys_of_unknown_use().await;
     let unknown = unknown.into_app_err("failed to count the signing keys")?;
@@ -263,19 +282,23 @@ pub async fn start_server(
         );
     }
 
-    let mut admin = Admin::new("azguard", env!("CARGO_PKG_VERSION"))
-        .with_access(options.admin_access.clone())
-        .with_clock(Arc::clone(&clock))
-        .with_health(health)
-        .with_routes(admin_ext_router(AdminExtState {
-            store: store.clone(),
-            clock: Arc::clone(&clock),
-            test_clock: test_clock.clone(),
-            issuer_base_url: base_url.clone(),
-            entra_port: http_addr.port(),
-            is_tls,
-            allow_token_mint: options.runtime.bind.is_loopback() || options.allow_remote_admin_mint,
-        }));
+    let mut admin = Admin::new(
+        "azguard",
+        env!("CARGO_PKG_VERSION"),
+        options.admin_auth.clone(),
+    )
+    .with_access(options.admin_access.clone())
+    .with_clock(Arc::clone(&clock))
+    .with_health(health)
+    .with_routes(admin_ext_router(AdminExtState {
+        store: store.clone(),
+        clock: Arc::clone(&clock),
+        test_clock: test_clock.clone(),
+        issuer_base_url: base_url.clone(),
+        entra_port: http_addr.port(),
+        is_tls,
+        allow_token_mint: admin_on_loopback || options.allow_remote_admin_mint,
+    }));
     if let Some(f) = faults {
         admin = admin.with_routes(faults_admin_router(f));
     }
@@ -287,10 +310,17 @@ pub async fn start_server(
         serve_admin_guarded(admin_listener, admin, admin_shutdown, panics).await
     });
 
-    let host_reg = match &options.host_admin_url {
-        Some(url) => {
-            HostRegistration::register(url, admin_addr, http_addr, is_tls, mi_secret.as_deref())
-                .await
+    let host_reg = match &options.host_admin {
+        Some(host) => {
+            HostRegistration::register(
+                host,
+                options.admin_auth.token(),
+                admin_addr,
+                http_addr,
+                is_tls,
+                mi_secret.as_deref(),
+            )
+            .await
         }
         None => None,
     };
@@ -313,6 +343,25 @@ pub async fn start_server(
     })
 }
 
+/// Refuses `--allow-remote-admin-mint` with a non-loopback `--bind` until the user chose
+/// `--admin-bind`: the default keeps the admin API on loopback, where the option does nothing
+/// (azuniverse ADR-0018).
+///
+/// # Errors
+///
+/// Returns [`AppError`] naming `--admin-bind same` and `--admin-bind loopback`.
+pub fn check_remote_admin_mint(
+    runtime: &RuntimeConfig,
+    allow_remote_admin_mint: bool,
+) -> Result<(), AppError> {
+    if allow_remote_admin_mint {
+        runtime
+            .require_admin_bind_choice("--allow-remote-admin-mint")
+            .into_app_err("unsafe admin configuration")?;
+    }
+    Ok(())
+}
+
 /// Runs `azguard serve` until SIGINT/SIGTERM (or stdin EOF when `--shutdown-on-stdin-eof` is set).
 ///
 /// # Errors
@@ -331,15 +380,38 @@ pub async fn run_serve(options: ServerOptions) -> Result<(), AppError> {
         };
 
     let running = start_server(&options, clock, test_clock).await?;
+    let admin_token = match (options.admin_auth.file(), &options.runtime.admin_token) {
+        (Some(path), _) => std::path::absolute(path)
+            .unwrap_or_else(|_| path.to_owned())
+            .display()
+            .to_string(),
+        (None, AdminTokenSource::Variable { name, .. }) => format!("the {name} variable"),
+        (None, _) => "the admin token variable".to_owned(),
+    };
     info!(
         entra_url = %running.base_url,
         admin_url = %format!("http://{}", running.admin_addr),
+        admin_token_from = %admin_token,
         tls = running.is_tls,
-        "Azguard listening"
+        "Azguard listening; admin API calls need Authorization: Bearer <the token from admin_token_from>"
     );
     if let Some(ca_path) = &running.ca_pem_path {
         info!(ca_pem = %ca_path.display(), "Exported local development CA certificate");
     }
+    // Scripts, such as the replay of documented commands, read these lines to learn ephemeral
+    // ports. One may close standard output once it has what it needs, which must not end the
+    // server as `println!` would.
+    let mut out = std::io::stdout();
+    let scheme = if running.is_tls { "https" } else { "http" };
+    let _ = writeln!(out, "azguard entra: {scheme}://{}", running.http_addr);
+    let _ = writeln!(out, "azguard admin: http://{}", running.admin_addr);
+    let _ = match (options.admin_auth.file(), &options.runtime.admin_token) {
+        (Some(_), _) => writeln!(out, "azguard admin token file: {admin_token}"),
+        (None, AdminTokenSource::Variable { name, .. }) => {
+            writeln!(out, "azguard admin token variable: {name}")
+        }
+        (None, _) => writeln!(out, "azguard admin token: {admin_token}"),
+    };
 
     let _ = shutdown_on_signal(running.shutdown.clone(), shutdown_on_stdin_eof).await;
     running.stop().await;

@@ -28,6 +28,16 @@ uv run scripts/test_audits.py
 On Windows, set `CARGO_TARGET_DIR` to a local cache directory (for example on drive `D:`)
 rather than committing machine-specific paths.
 
+## Replaying documented commands
+
+A `console` block whose line before the fence is `<!-- replay -->` is checked against the build. CI replays every marked block after the Rust tests on each system it checks, using Azuniverse's shared [`replay-docs.py`](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/scripts/replay-docs.py) pinned to a commit ([Azuniverse ADR-0032](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/docs/adr.d/0032-replay-documented-commands-in-every-product.md)). A line starting `$ ` is a command and the lines after it are its output; `[..]` matches any text within a line, a line of `...` any number of lines, and `[version]` the workspace version. Only `azguard` and loopback `curl` run, without a shell. [replay.toml](replay.toml) names the binary, the ports `serve` announces on standard output and the line after which it is ready. When a block fails, correct the page, not the product. To replay locally from the repository root:
+
+```sh
+uv run https://raw.githubusercontent.com/monk-eee/azuniverse/242d415a8dc68de64cd3573f4098f30339ea68f6/scripts/replay-docs.py --repo-root .
+```
+
+To skip the build, pass `--binary target/debug/azguard`; otherwise the script runs `cargo build --locked`. Don't copy the script into this repository; move the pin in this section and in [rust.yml](.github/workflows/rust.yml) to take a fix.
+
 ## Mac checks
 
 Macs are scarce, so neither pull requests nor merges run the Mac checks. A change
@@ -63,3 +73,11 @@ pull request.
    preview, if the preview's files have expired (after 90 days) or if the version is
    already released. The release page links to the preview, because the signed
    provenance names the tag's run, which only fetched the files.
+4. When that Release run has finished, publish `azguard-oidc` and then `azguard` from the
+   tag: `gh workflow run publish-crates.yml --ref vX.Y.Z -f dry_run=false`. It signs in with
+   [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing) (`auth_mode: oidc`,
+   the default): both crates trust repository `monk-eee/azguard`, workflow
+   `publish-crates.yml` and environment `release`, and no registry token is stored.
+   `auth_mode: bootstrap_token` is only for creating a new crate: add a short-lived
+   `CARGO_REGISTRY_TOKEN` to the `release` environment, publish, register Trusted Publishing
+   for the crate, then delete the secret and revoke the token.

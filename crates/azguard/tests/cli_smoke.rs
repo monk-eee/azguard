@@ -14,6 +14,9 @@ fn azguard_bin() -> &'static str {
     env!("CARGO_BIN_EXE_azguard")
 }
 
+/// An admin token passed in `AZGUARD_ADMIN_TOKEN`.
+const ADMIN_TOKEN: &str = "azadm_cli_0123456789abcdef0123456789abcdef";
+
 fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
     listener.local_addr().expect("local_addr").port()
@@ -156,6 +159,7 @@ fn cli_serve_status_ready_and_shutdown_on_stdin_eof() {
             &entra_port.to_string(),
             "--shutdown-on-stdin-eof",
         ])
+        .env("AZGUARD_ADMIN_TOKEN", ADMIN_TOKEN)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -176,15 +180,23 @@ fn cli_serve_status_ready_and_shutdown_on_stdin_eof() {
         thread::sleep(Duration::from_millis(150));
     }
 
-    let status_out = if ready {
-        Some(
-            Command::new(azguard_bin())
-                .args(["--admin-port", &admin_port.to_string(), "status"])
-                .output()
-                .expect("run status"),
-        )
+    let status = |token: Option<&str>| {
+        let mut command = Command::new(azguard_bin());
+        command.args([
+            "--in-memory",
+            "--admin-port",
+            &admin_port.to_string(),
+            "status",
+        ]);
+        if let Some(token) = token {
+            command.env("AZGUARD_ADMIN_TOKEN", token);
+        }
+        command.output().expect("run status")
+    };
+    let (status_out, refused) = if ready {
+        (Some(status(Some(ADMIN_TOKEN))), Some(status(None)))
     } else {
-        None
+        (None, None)
     };
 
     // Dropping stdin triggers clean `--shutdown-on-stdin-eof`; always reap child unconditionally.
@@ -203,7 +215,93 @@ fn cli_serve_status_ready_and_shutdown_on_stdin_eof() {
         serde_json::from_slice(&status_out.stdout).expect("valid status json");
     assert_eq!(status_json["product"], "azguard");
     assert_eq!(status_json["ready"], true);
+    // Without the token, `/status` is refused and the reason says where the token is.
+    let refused = refused.expect("refused status");
+    assert!(!refused.status.success());
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        reason.contains("HTTP 401") && reason.contains("AZGUARD_ADMIN_TOKEN"),
+        "{reason}"
+    );
     assert!(exit_status.success(), "unexpected exit: {exit_status}");
+}
+
+#[test]
+fn cli_serve_announces_ephemeral_listeners_and_the_token_on_stdout() {
+    let mut child = Command::new(azguard_bin())
+        .args(["--in-memory", "--admin-port", "0", "serve", "--port", "0"])
+        .arg("--shutdown-on-stdin-eof")
+        .env("AZGUARD_ADMIN_TOKEN", ADMIN_TOKEN)
+        .env_remove("AZGUARD_ADMIN_TOKEN_FILE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn azguard serve");
+    let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let (sender, announced) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in stdout.lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || announced.recv_timeout(Duration::from_secs(45));
+    let (entra, admin, token) = match (next(), next(), next()) {
+        (Ok(entra), Ok(admin), Ok(token)) => (entra, admin, token),
+        missing => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("azguard serve did not announce its listeners: {missing:?}");
+        }
+    };
+
+    let port = |line: &str, prefix: &str| -> u16 {
+        let rest = line
+            .strip_prefix(prefix)
+            .unwrap_or_else(|| panic!("{line}"));
+        rest.rsplit(':')
+            .next()
+            .expect("port")
+            .parse()
+            .expect("number")
+    };
+    let entra_port = port(&entra, "azguard entra: http://127.0.0.1:");
+    let admin_port = port(&admin, "azguard admin: http://127.0.0.1:");
+    let mut stream = TcpStream::connect(("127.0.0.1", admin_port)).expect("connect admin");
+    stream
+        .write_all(b"GET /readyz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .expect("send");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("answer");
+    let entra_open = TcpStream::connect(("127.0.0.1", entra_port)).is_ok();
+
+    drop(child.stdin.take());
+    let status = child.wait().expect("wait for stdin-eof exit");
+    assert_ne!(entra_port, 0);
+    assert!(entra_open, "{entra}");
+    assert!(
+        answer.starts_with("HTTP/1.1 200") && answer.trim_end().ends_with("ready"),
+        "{answer}"
+    );
+    assert_eq!(token, "azguard admin token variable: AZGUARD_ADMIN_TOKEN");
+    assert!(status.success(), "unexpected exit: {status}");
+}
+
+#[test]
+fn long_help_describes_azguard_itself() {
+    let output = Command::new(azguard_bin())
+        .arg("--help")
+        .output()
+        .expect("run azguard --help");
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.starts_with("Local Microsoft Entra ID authentication emulator built on Azuniverse"),
+        "{help}"
+    );
+    assert!(!help.contains("Flags shared by every product"), "{help}");
 }
 
 #[test]
@@ -273,6 +371,8 @@ fn cli_token_keys_and_ca_subcommands() {
         Some(
             Command::new(azguard_bin())
                 .args([
+                    "--location",
+                    loc,
                     "--admin-port",
                     &admin_port_str,
                     "token",
@@ -295,6 +395,8 @@ fn cli_token_keys_and_ca_subcommands() {
         Some(
             Command::new(azguard_bin())
                 .args([
+                    "--location",
+                    loc,
                     "--admin-port",
                     &admin_port_str,
                     "token",
@@ -325,6 +427,8 @@ fn cli_token_keys_and_ca_subcommands() {
         .map(|path| {
             Command::new(azguard_bin())
                 .args([
+                    "--location",
+                    loc,
                     "--admin-port",
                     &admin_port_str,
                     "token",
@@ -342,7 +446,14 @@ fn cli_token_keys_and_ca_subcommands() {
     let rot_out = if ready {
         Some(
             Command::new(azguard_bin())
-                .args(["--admin-port", &admin_port_str, "keys", "rotate"])
+                .args([
+                    "--location",
+                    loc,
+                    "--admin-port",
+                    &admin_port_str,
+                    "keys",
+                    "rotate",
+                ])
                 .output()
                 .expect("keys rotate"),
         )
@@ -397,8 +508,26 @@ fn cli_token_keys_and_ca_subcommands() {
         let _ = child.kill();
         let _ = child.wait();
     }
+    let mut log = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut log);
+    }
 
     assert!(ready, "server did not become ready");
+
+    // The generated token is private, and the log names its file, never the token.
+    let token_file = loc_path.join("admin-token");
+    let token = std::fs::read_to_string(&token_file).expect("generated admin token");
+    assert!(
+        token.trim().starts_with("azadm_"),
+        "unexpected token format"
+    );
+    assert!(
+        !open_to_others(&token_file),
+        "others can read the admin token"
+    );
+    assert!(log.contains("admin-token"), "{log}");
+    assert!(!log.contains(token.trim()), "the log shows the admin token");
 
     let mint_raw = mint_raw.expect("mint_raw");
     assert!(mint_raw.status.success());
@@ -590,4 +719,64 @@ fn a_failed_start_ends_even_when_nobody_reads_why() {
         status.expect("the failed start did not end").code(),
         Some(1)
     );
+}
+
+#[test]
+fn an_unusable_admin_token_stops_the_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let blank = dir.path().join("blank-token");
+    std::fs::write(&blank, "  \n").expect("blank token file");
+    let valid = dir.path().join("token");
+    std::fs::write(&valid, ADMIN_TOKEN).expect("token file");
+    let blank = blank.to_str().expect("utf8");
+    let valid = valid.to_str().expect("utf8");
+    for (variables, flags, reason) in [
+        (
+            &[
+                ("AZGUARD_ADMIN_TOKEN", ADMIN_TOKEN),
+                ("AZGUARD_ADMIN_TOKEN_FILE", valid),
+            ][..],
+            &[][..],
+            "not both",
+        ),
+        (&[("AZGUARD_ADMIN_TOKEN", "")], &[], "AZGUARD_ADMIN_TOKEN"),
+        (
+            &[("AZGUARD_ADMIN_TOKEN", "too-short")],
+            &[],
+            "AZGUARD_ADMIN_TOKEN",
+        ),
+        (
+            &[("AZGUARD_ADMIN_TOKEN_FILE", "")],
+            &[],
+            "AZGUARD_ADMIN_TOKEN_FILE",
+        ),
+        (&[], &["--admin-token-file", blank], "blank-token"),
+        (
+            &[("AZGUARD_ADMIN_BIND", "everywhere")],
+            &[],
+            "AZGUARD_ADMIN_BIND",
+        ),
+    ] {
+        let output = Command::new(azguard_bin())
+            .args(["--in-memory", "--admin-port", "0"])
+            .args(flags)
+            .args(["serve", "--port", "0", "--shutdown-on-stdin-eof"])
+            .env_remove("AZGUARD_ADMIN_TOKEN")
+            .env_remove("AZGUARD_ADMIN_TOKEN_FILE")
+            .envs(variables.iter().copied())
+            .stdin(Stdio::null())
+            .output()
+            .expect("run azguard");
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{variables:?} {flags:?}: {message}"
+        );
+        assert!(
+            message.contains(reason),
+            "{variables:?} {flags:?}: {message}"
+        );
+        assert!(!message.contains(ADMIN_TOKEN), "{message}");
+    }
 }

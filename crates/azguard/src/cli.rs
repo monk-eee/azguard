@@ -1,25 +1,28 @@
 //! `azguard` command-line interface built directly on `azuniverse-runtime`.
 
 use crate::cli_ops::{
-    TokenFederatedOptions, TokenMintOptions, run_ca_export, run_keys_rotate, run_token_federated,
-    run_token_mint,
+    AdminTarget, TokenFederatedOptions, TokenMintOptions, run_ca_export, run_keys_rotate,
+    run_token_federated, run_token_mint,
 };
 use crate::conformance;
+use crate::host_reg::{HOST_TOKEN_ENV, HOST_TOKEN_FILE_ENV, HostAdmin, host_token};
 use crate::http_guard::{ALLOW_ADMIN_HOST_ENV, ALLOW_HOST_ENV};
 use crate::store::{DEFAULT_TENANT_ID, GUARD_SCHEMA};
 use crate::{
-    DEFAULT_ADMIN_PORT, DEFAULT_MANAGED_IDENTITY_SECRET, DEFAULT_PORT, ServerOptions, run_serve,
+    DEFAULT_ADMIN_PORT, DEFAULT_MANAGED_IDENTITY_SECRET, DEFAULT_PORT, ServerOptions,
+    check_remote_admin_mint, run_serve,
 };
 use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
     AdminAccessArgs, AllowedHost, ConformanceCommand, ConformanceFormat, RuntimeArgs,
-    RuntimeDefaults, admin_get, init_logging, print_error, validate_bind_safety,
+    RuntimeConfig, RuntimeDefaults, admin_get, init_logging, print_error, validate_bind_safety,
 };
 use azuniverse_store::{DiskLayout, inspect, require_directory};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ohno::{AppError, IntoAppError as _};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -27,7 +30,9 @@ use std::process::ExitCode;
 #[command(
     name = "azguard",
     version,
-    about = "Local Microsoft Entra ID authentication emulator built on Azuniverse"
+    about = "Local Microsoft Entra ID authentication emulator built on Azuniverse",
+    // Without this, `--help` shows the flattened `RuntimeArgs` doc comment as the description.
+    long_about = None
 )]
 struct Cli {
     #[command(flatten)]
@@ -242,8 +247,8 @@ struct ServeCmd {
     allow_host: Vec<AllowedHost>,
     #[command(flatten)]
     access: AdminAccessArgs,
-    /// Allow admin changes, including `/admin/tokens/mint`, when binding a non-loopback address
-    /// (e.g., isolated containers).
+    /// Allow admin changes, including `/admin/tokens/mint`, when the admin listener is on a
+    /// non-loopback address (`--bind` with `--admin-bind same`, e.g. isolated containers).
     #[arg(long)]
     allow_remote_admin_mint: bool,
     /// Gracefully stop when standard input closes (used by `azuniverse up --with azguard`).
@@ -265,6 +270,7 @@ pub fn main() -> ExitCode {
 fn run() -> Result<(), AppError> {
     let cli = Cli::parse();
     let defaults = RuntimeDefaults {
+        product: "azguard",
         admin_port: DEFAULT_ADMIN_PORT,
         location: PathBuf::from("./data"),
     };
@@ -298,9 +304,16 @@ fn run() -> Result<(), AppError> {
                 azuniverse_tls::TlsOptions::default(),
             )
             .into_app_err("invalid TLS configuration")?;
-            let host_admin_url = std::env::var(crate::host_reg::ADMIN_URL_ENV)
+            let host_admin = std::env::var(crate::host_reg::ADMIN_URL_ENV)
                 .ok()
-                .filter(|v| !v.trim().is_empty());
+                .filter(|v| !v.trim().is_empty())
+                .map(|url| HostAdmin {
+                    url,
+                    token: host_token(
+                        std::env::var(HOST_TOKEN_ENV).ok().as_deref(),
+                        std::env::var_os(HOST_TOKEN_FILE_ENV).as_deref(),
+                    ),
+                });
             let env = |name| std::env::var(name).unwrap_or_default();
             let mut allow_hosts = cmd.allow_host;
             allow_hosts.extend(
@@ -311,6 +324,11 @@ fn run() -> Result<(), AppError> {
                 .access
                 .resolve(Some(&env(ALLOW_ADMIN_HOST_ENV)))
                 .into_app_err_with(|| format!("invalid {ALLOW_ADMIN_HOST_ENV}"))?;
+            check_remote_admin_mint(&runtime, cmd.allow_remote_admin_mint)?;
+            // Last, so a refused start leaves no generated token behind.
+            let admin_auth = runtime
+                .load_admin_token()
+                .into_app_err("could not load the admin API token")?;
             let boot =
                 BootOptions::new("azguard").with_seismograph_monitor(runtime.seismograph_monitor);
             let options = ServerOptions {
@@ -325,17 +343,25 @@ fn run() -> Result<(), AppError> {
                 graph_shim: cmd.graph_shim,
                 allow_hosts,
                 admin_access,
+                admin_auth,
                 allow_remote_admin_mint: cmd.allow_remote_admin_mint,
-                host_admin_url,
+                host_admin,
                 shutdown_on_stdin_eof: cmd.shutdown_on_stdin_eof,
             };
             block_on_with(&boot, move |_| async move { run_serve(options).await })?
         }
         Command::Status(cmd) => {
-            let url = format!("http://{}", runtime.admin_addr);
+            let url = runtime.admin_url();
             let path = if cmd.ready { "/readyz" } else { "/status" };
-            let resp =
-                admin_get(&url, path).into_app_err("failed to query Azguard admin server")?;
+            let resp = if cmd.ready {
+                admin_get(&url, path)
+            } else {
+                runtime
+                    .admin_client()
+                    .into_app_err("could not read the admin API token")?
+                    .get(path)
+            }
+            .into_app_err("failed to query Azguard admin server")?;
             if resp.status != 200 {
                 return Err(ohno::app_err!(
                     "Azguard {path} returned HTTP {}: {}",
@@ -411,12 +437,12 @@ fn run() -> Result<(), AppError> {
                 azguard_oidc::oauth::MANAGED_IDENTITY_PATH
             );
             println!("export IDENTITY_HEADER=\"{}\"", cmd.managed_identity_secret);
-            println!("export AZGUARD_ADMIN_URL=\"http://{}\"", runtime.admin_addr);
+            println!("export AZGUARD_ADMIN_URL=\"{}\"", runtime.admin_url());
             Ok(())
         }
         Command::Token { command } => match command {
             TokenCommand::Mint(cmd) => run_token_mint(
-                runtime.admin_addr,
+                &admin_target(&runtime)?,
                 &TokenMintOptions {
                     audience: cmd.audience,
                     tenant: cmd.tenant,
@@ -430,7 +456,7 @@ fn run() -> Result<(), AppError> {
                 },
             ),
             TokenCommand::Federated(cmd) => run_token_federated(
-                runtime.admin_addr,
+                &admin_target(&runtime)?,
                 &TokenFederatedOptions {
                     subject: cmd.subject,
                     audience: cmd.audience,
@@ -442,7 +468,7 @@ fn run() -> Result<(), AppError> {
             ),
         },
         Command::Keys { command } => match command {
-            KeysCommand::Rotate => run_keys_rotate(runtime.admin_addr),
+            KeysCommand::Rotate => run_keys_rotate(&admin_target(&runtime)?),
         },
         Command::Ca { command } => match command {
             CaCommand::Export(cmd) => {
@@ -460,4 +486,18 @@ fn run() -> Result<(), AppError> {
             }
         },
     }
+}
+
+/// The admin listener `serve` binds with the same flags and variables, and its token, found the
+/// way `serve` finds it but never created (azuniverse ADR-0018, ADR-0031).
+fn admin_target(runtime: &RuntimeConfig) -> Result<AdminTarget, AppError> {
+    let url = runtime.admin_url();
+    let addr = url
+        .strip_prefix("http://")
+        .and_then(|authority| authority.parse::<SocketAddr>().ok())
+        .ok_or_else(|| ohno::app_err!("invalid Azguard admin URL {url}"))?;
+    let token = runtime
+        .find_admin_token()
+        .into_app_err("could not read the admin API token")?;
+    Ok(AdminTarget { addr, token })
 }

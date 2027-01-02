@@ -18,12 +18,12 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Status
 
-**[`v0.3.2`](https://github.com/monk-eee/azguard/releases/tag/v0.3.2) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.3.2`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.4.0`](https://github.com/monk-eee/azguard/releases/tag/v0.4.0) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.4.0`, and 6 signed native binaries on GitHub Releases).**
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
 - **OAuth 2.0 & Managed Identity**: `POST /{tenant}/oauth2/v2.0/token` (`client_credentials` with constant-time secret verification and RS256 `private_key_jwt` / `client_assertion`), `GET /metadata/identity/oauth2/token` (App Service Managed Identity with `X-IDENTITY-HEADER` and `api-version=2019-08-01`), Entra v1/v2 claim synthesis (`tid`, mandatory `oid`, `idtyp`, `azp`/`appid`, `aud`, `roles`, `scp`, `upn`, `name`, `ver`, `uti`, `rh`), and authentic `AADSTS*` error responses.
-- **Deterministic Test Harness**: Loopback-only `POST /admin/tokens/mint` for black-box test runners (Smokey/FSTOP), `--seed azguard.toml` idempotent seeding, `--tls-generate` local CA via `azuniverse-tls`, `--test-clock` via `azuniverse-clock`, `--fault-injection` via `azuniverse-faults`, and `azguard conformance export`.
+- **Deterministic Test Harness**: Token-protected `POST /admin/tokens/mint` for black-box test runners (Smokey/FSTOP), `--seed azguard.toml` idempotent seeding, `--tls-generate` local CA via `azuniverse-tls`, `--test-clock` via `azuniverse-clock`, `--fault-injection` via `azuniverse-faults`, and `azguard conformance export`.
 
 ## Standalone usage
 
@@ -40,17 +40,50 @@ cargo install azguard --locked
 azguard serve --in-memory
 ```
 
-Or run the multi-arch distroless container from GHCR (no Rust toolchain required):
+Or run the multi-arch distroless container from GHCR (no Rust toolchain required). To call its admin API from the host, mount a private token file and name it with `AZGUARD_ADMIN_TOKEN_FILE` (the container runs as user `65532`, which must be able to read it):
 
 ```sh
 docker run --rm -p 127.0.0.1:10050:10050 -p 127.0.0.1:10051:10051 \
-  ghcr.io/monk-eee/azguard:0.3.2
+  --mount type=bind,source="$PWD/admin-token",target=/run/admin-token,readonly \
+  --env AZGUARD_ADMIN_TOKEN_FILE=/run/admin-token \
+  ghcr.io/monk-eee/azguard:0.4.0
 ```
 
 Or run from source:
 
 ```sh
 cargo run --locked -p azguard --bin azguard -- serve --in-memory
+```
+
+Check what you installed. CI runs these against the build and compares the output ([CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands)):
+
+<!-- replay -->
+```console
+$ azguard --version
+azguard [version]
+```
+
+<!-- replay -->
+```console
+$ azguard --help
+Local Microsoft Entra ID authentication emulator built on Azuniverse
+
+Usage: azguard [OPTIONS] <COMMAND>
+
+Commands:
+  serve        Run the Azguard Entra OIDC/OAuth2/MI and admin servers
+  status       Check the status or readiness of a running Azguard instance via its admin port
+  doctor       Inspect the local data directory and SQLite schema version
+  reset        Remove the Azguard SQLite database files under `--location` (requires `--yes`)
+  env          Print ready-to-use local Entra / Managed Identity environment variables
+  token        Mint Entra access tokens or federated OIDC assertions via a running Azguard admin server
+  keys         Manage signing keys on a running Azguard instance
+  ca           Export the public local development CA certificate created by `--tls-generate`
+  conformance  Export the canonical Azguard conformance manifest (`json` or `markdown`)
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+...
 ```
 
 ### Verify discovery, mint a token, or wire `DefaultAzureCredential`
@@ -64,11 +97,38 @@ curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10050/contoso.local/v2.0/.well-
 eval "$(azguard env)"
 ```
 
+`serve` prints where it listens and where it wrote the admin token. `/readyz` and `/healthz` on the admin port need no token, and neither does OpenID discovery on `10050`:
+
+<!-- replay -->
+```console
+$ azguard serve --in-memory &
+azguard entra: http://127.0.0.1:10050
+azguard admin: http://127.0.0.1:10051
+azguard admin token file: [..]/admin-token
+$ curl -s http://127.0.0.1:10051/readyz
+ready
+$ curl -s http://127.0.0.1:10051/healthz
+ok
+$ curl -s http://127.0.0.1:10050/contoso.local/v2.0/.well-known/openid-configuration
+{"issuer":"http://127.0.0.1:10050/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0",[..]}
+```
+
 For durable state, pass `--location ./data`. To pre-seed tenants, apps, secrets, users, and app roles, pass `--seed azguard.toml`.
+
+### Admin API token
+
+Every admin route except `/healthz` and `/readyz` needs `Authorization: Bearer <admin token>` ([Azuniverse ADR-0031](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0031-authenticate-the-admin-api.md)). The Entra endpoints on port `10050`, including Managed Identity, don't. `serve` reads the token from `--admin-token-file`, `AZGUARD_ADMIN_TOKEN_FILE` or `AZGUARD_ADMIN_TOKEN` (32 to 512 visible characters; setting both variables, or a blank or invalid value, stops the start). Otherwise it generates one into `<location>/admin-token`, or a private temporary folder with `--in-memory`, and logs where it is, never the token. `azguard status`, `token`, and `keys` find it the same way, so pass them the same `--location` or variable:
+
+```sh
+curl --fail -H "Authorization: Bearer $(cat ./data/admin-token)" http://127.0.0.1:10051/status
+azguard --location ./data token mint --audience api://orders
+```
+
+With a non-loopback `--bind`, the admin listener stays on `127.0.0.1` unless you pass `--admin-bind same` or set `AZGUARD_ADMIN_BIND=same` ([Azuniverse ADR-0018](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0018-give-the-admin-listener-its-own-address.md)). Admin changes from other machines, including `/admin/tokens/mint`, also need `--allow-remote-admin-mint`; with a non-loopback `--bind`, that flag refuses to start until you choose `--admin-bind same` or `--admin-bind loopback`. The container image sets `AZGUARD_ADMIN_BIND=same`.
 
 ## Interoperability with Azuniverse
 
-Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.9`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
+Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.4.0`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
 
 ```sh
 # Start Azguard with your tenant/app/role topology
@@ -81,15 +141,15 @@ Then point any combination of resource emulators at Azguard's live JWKS URL (`ht
 - **[Azcipher](https://github.com/monk-eee/azcipher) (Key Vault):** `azcipher serve --in-memory --location ./vault --tls-generate --auth jwks --authz roles --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --jwks-issuer <v1> --jwks-issuer <v2>`
 - **[Azbus](https://github.com/monk-eee/azbus) (Service Bus):** `azbus serve --in-memory --queue orders --auth jwks --authz roles --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --jwks-issuer <v1> --jwks-issuer <v2> --jwks-audience <sb-aud>`
 - **[Azcrate](https://github.com/monk-eee/azcrate) (Container Registry):** `azcrate serve --registry http://127.0.0.1:5000 --location ./crate --auth jwks --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --issuer <v1> --issuer <v2> --audience <acr-aud>`
-- **Workbench UI & one-command local stack:** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` to auto-register Azguard into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) Entra ID Explorer (mint tokens, decode JWTs in memory, rotate keys, trigger CAE revocation, and advance `TestClock` in lockstep), or launch the whole family in one command with the [Azuniverse local stack guide](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md).
+- **Workbench UI & one-command local stack:** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010`, with the host's token in `AZUNIVERSE_ADMIN_TOKEN_FILE` or `AZUNIVERSE_ADMIN_TOKEN`, to auto-register Azguard and its own admin token into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) Entra ID Explorer (mint tokens, decode JWTs in memory, rotate keys, trigger CAE revocation, and advance `TestClock` in lockstep), or launch the whole family in one command with the [Azuniverse local stack guide](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md).
 
 | Product | Azure service | Default ports | Latest |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.9` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.4.0` |
 | **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.3` |
 | **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.4` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.4` |
-| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.3.2` |
+| **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.4.0` |
 | **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.4` |
 
 ## Sign in with a certificate
@@ -163,7 +223,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       azguard:
-        image: ghcr.io/monk-eee/azguard:0.3.2
+        image: ghcr.io/monk-eee/azguard:0.4.0
         ports:
           - 10050:10050
           - 10051:10051
@@ -193,7 +253,7 @@ pool:
 resources:
   containers:
     - container: azguard
-      image: ghcr.io/monk-eee/azguard:0.3.2
+      image: ghcr.io/monk-eee/azguard:0.4.0
       ports:
         - 10050:10050
         - 10051:10051
@@ -220,7 +280,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Inside FS
 | Port | Role |
 | --- | --- |
 | `10050` | Entra OIDC / OAuth 2.0 / Managed Identity HTTP or HTTPS listener |
-| `10051` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/admin/keys/rotate`, `/admin/tokens/mint`). POSTs that change state need `Content-Type: application/json` |
+| `10051` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/admin/keys/rotate`, `/admin/tokens/mint`). Every route except `/healthz` and `/readyz` needs the [admin token](#admin-api-token); POSTs that change state need `Content-Type: application/json`. On `127.0.0.1` unless `--bind` is loopback or `--admin-bind same` |
 
 ## Workspace crates
 

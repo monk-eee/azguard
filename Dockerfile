@@ -16,6 +16,11 @@ LABEL io.fstop.os="distroless"
 COPY LICENSE-MIT LICENSE-APACHE /licenses/
 USER 65532:65532
 EXPOSE 10050 10051
+# Tests in other containers mint tokens at http://azguard:10051, so the admin listener shares
+# --bind (azuniverse ADR-0018), even when the command is replaced. It needs a bearer token
+# (ADR-0031): mount a private file and name it with AZGUARD_ADMIN_TOKEN_FILE. Without one,
+# a new token is generated into a private temporary folder inside the container.
+ENV AZGUARD_ADMIN_BIND=same
 HEALTHCHECK --interval=2s --timeout=2s --retries=20 CMD ["/usr/local/bin/azguard", "status", "--ready"]
 ENTRYPOINT ["/usr/local/bin/azguard"]
 CMD ["serve", "--bind", "0.0.0.0", "--port", "10050", "--admin-port", "10051", "--in-memory", "--allow-remote-admin-mint"]

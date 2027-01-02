@@ -4,6 +4,76 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `serve` prints where it listens and where the admin token is on standard output, once it is
+  ready: `azguard entra: <url>`, `azguard admin: <url>`, then `azguard admin token file: <path>`
+  or `azguard admin token variable: <name>`, as Azcipher does. Scripts can read the ports
+  `--port 0` and `--admin-port 0` chose from there; the JSON or text log on standard error is
+  unchanged.
+- CI replays the README's `<!-- replay -->` blocks (`azguard --version`, `azguard --help`,
+  and an in-memory `serve` probed on `/readyz`, `/healthz` and OpenID discovery) against the
+  build on every system the Rust checks run on, with Azuniverse's shared `replay-docs.py` and
+  a new [replay.toml](replay.toml); see
+  [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
+
+### Fixed
+
+- `azguard --help` starts with Azguard's own description instead of the description of
+  Azuniverse's shared runtime flags ("Flags shared by every product…"); `azguard -h` was
+  already right. The README's replayed `azguard --help` block now checks that description.
+
+## [0.4.0] - 2026-12-31
+
+**Upgrading from 0.3.2:** this release is built on Azuniverse 0.4.0 and protects the admin API.
+Anything that calls port `10051` (`/status`, `/metrics`, `/clock/*`, `/faults` or `/admin/*`),
+including `azguard status`, `token mint` and `keys rotate`, must now use the admin token;
+`/healthz`, `/readyz` and every Entra, OIDC, OAuth 2.0 and Managed Identity endpoint on `10050`
+are unchanged. With a non-loopback `--bind`, add `--admin-bind same` to reach the admin API from
+elsewhere. New and off by default: with `--graph-shim`, Azguard serves the shared directory
+that Azcipher 0.3.0 uses to grant Key Vault access to groups.
+
+### Added
+
+- With `--graph-shim`, Azguard serves the shared directory contract other products use to
+  resolve callers: `GET /v1.0/directoryObjects/{id}`, and `checkMemberGroups` (at most 20
+  group IDs) and `getMemberGroups` on `/v1.0/directoryObjects/{id}` and `/v1.0/users/{id}`
+  ([ADR-0006](docs/adr.d/0006-serve-the-shared-directory-contract.md)).
+
+### Changed
+
+- **Breaking — anyone who calls the admin API (port `10051`) must send a token.** Every
+  admin route, including `/status`, `/metrics`, `/clock/*`, `/faults` and `/admin/*`,
+  answers `401` without `Authorization: Bearer <admin token>`
+  ([Azuniverse ADR-0031](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0031-authenticate-the-admin-api.md)).
+  `/healthz` and `/readyz` stay open, and the Entra, OIDC, OAuth 2.0 and Managed Identity
+  endpoints on port `10050` are unchanged. `serve` reads the token from
+  `--admin-token-file`, `AZGUARD_ADMIN_TOKEN_FILE` or `AZGUARD_ADMIN_TOKEN`, or generates
+  one into `<location>/admin-token` (a private temporary folder with `--in-memory`), and
+  logs where it is, never the token. Setting both variables, or a blank or invalid value,
+  stops the start. `azguard status`, `token mint`, `token federated` and `keys rotate` find
+  the token the same way, so pass them the same `--location`, flag or variable.
+- **Breaking — with a non-loopback `--bind`, the admin API now stays on `127.0.0.1`.**
+  Callers on other machines or in other containers must add `--admin-bind same` or set
+  `AZGUARD_ADMIN_BIND=same`
+  ([Azuniverse ADR-0018](https://github.com/monk-eee/azuniverse/blob/main/docs/adr.d/0018-give-the-admin-listener-its-own-address.md)).
+  `--allow-remote-admin-mint` with a non-loopback `--bind` now stops the start until you
+  choose `--admin-bind same` or `--admin-bind loopback`. Admin changes from the same machine
+  no longer need `--allow-remote-admin-mint` when only `--bind` is non-loopback: the rule now
+  looks at the admin address.
+- **Breaking — container users who call the admin API from outside the container** must
+  mount a private token file and set `AZGUARD_ADMIN_TOKEN_FILE`. The image sets
+  `AZGUARD_ADMIN_BIND=same`, so its published admin port keeps working with that token, and
+  its health check still uses `/readyz`.
+- Registration with an `azuniverse` host sends the host's token from
+  `AZUNIVERSE_ADMIN_TOKEN_FILE` or `AZUNIVERSE_ADMIN_TOKEN` and announces Azguard's own admin
+  token. If the host's token can't be read, Azguard warns and runs standalone.
+- Built on the Azuniverse `0.4.0` platform crates, with `anyspawn` 0.14, `arty` 0.9 and
+  `rallocator` 0.6, which they require.
+- Every Graph shim route now refuses, with `401 InvalidAuthenticationToken`, a token whose
+  `tid` names a tenant Azguard doesn't hold. Tokens Azguard issues always name a tenant it
+  holds, so existing callers aren't affected.
+
 ## [0.3.2] - 2026-12-24
 
 ### Security

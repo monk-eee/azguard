@@ -2,7 +2,7 @@
 
 use azguard_oidc::claims::IdentityType;
 use azguard_oidc::oauth::WORKLOAD_IDENTITY_AUDIENCE;
-use azuniverse_runtime::{prepare_data_dir, write_private_file, write_public_file};
+use azuniverse_runtime::{AdminToken, prepare_data_dir, write_private_file, write_public_file};
 use ohno::{AppError, IntoAppError as _};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
@@ -13,6 +13,14 @@ use std::time::Duration;
 
 const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ADMIN_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// The running Azguard admin listener a command calls, and the token it sends.
+pub struct AdminTarget {
+    /// A connectable admin address: an unspecified address becomes loopback.
+    pub addr: SocketAddr,
+    /// The admin API token, if one was found (azuniverse ADR-0031).
+    pub token: Option<AdminToken>,
+}
 
 /// Arguments for `azguard token mint`.
 pub struct TokenMintOptions {
@@ -42,7 +50,7 @@ pub struct TokenFederatedOptions {
 /// # Errors
 ///
 /// Returns [`AppError`] if the admin server is unreachable or returns a non-200 status.
-pub fn run_token_mint(admin_addr: SocketAddr, opts: &TokenMintOptions) -> Result<(), AppError> {
+pub fn run_token_mint(admin: &AdminTarget, opts: &TokenMintOptions) -> Result<(), AppError> {
     let mut payload = json!({
         "audience": opts.audience,
         "roles": opts.roles,
@@ -68,7 +76,7 @@ pub fn run_token_mint(admin_addr: SocketAddr, opts: &TokenMintOptions) -> Result
         }
     }
 
-    let (status, body) = admin_post_json(admin_addr, "/admin/tokens/mint", Some(&payload))?;
+    let (status, body) = admin_post_json(admin, "/admin/tokens/mint", Some(&payload))?;
     if status != 200 {
         return Err(ohno::app_err!(
             "Azguard /admin/tokens/mint returned HTTP {status}: {body}"
@@ -96,7 +104,7 @@ pub fn run_token_mint(admin_addr: SocketAddr, opts: &TokenMintOptions) -> Result
 ///
 /// Returns [`AppError`] on admin HTTP error or file write failure.
 pub fn run_token_federated(
-    admin_addr: SocketAddr,
+    admin: &AdminTarget,
     opts: &TokenFederatedOptions,
 ) -> Result<(), AppError> {
     if opts.subject.trim().is_empty() {
@@ -125,7 +133,7 @@ pub fn run_token_federated(
         }
     }
 
-    let (status, body) = admin_post_json(admin_addr, "/admin/tokens/mint", Some(&payload))?;
+    let (status, body) = admin_post_json(admin, "/admin/tokens/mint", Some(&payload))?;
     if status != 200 {
         return Err(ohno::app_err!(
             "Azguard /admin/tokens/mint returned HTTP {status}: {body}"
@@ -152,8 +160,8 @@ pub fn run_token_federated(
 /// # Errors
 ///
 /// Returns [`AppError`] if the admin server is unreachable or returns a non-200 status.
-pub fn run_keys_rotate(admin_addr: SocketAddr) -> Result<(), AppError> {
-    let (status, body) = admin_post_json(admin_addr, "/admin/keys/rotate", None)?;
+pub fn run_keys_rotate(admin: &AdminTarget) -> Result<(), AppError> {
+    let (status, body) = admin_post_json(admin, "/admin/keys/rotate", None)?;
     if status != 200 {
         return Err(ohno::app_err!(
             "Azguard /admin/keys/rotate returned HTTP {status}: {body}"
@@ -282,7 +290,7 @@ fn write_atomic_file(dest: &Path, content: &[u8]) -> Result<(), AppError> {
 }
 
 fn admin_post_json(
-    admin_addr: SocketAddr,
+    admin: &AdminTarget,
     path: &str,
     body: Option<&Value>,
 ) -> Result<(u16, String), AppError> {
@@ -290,16 +298,21 @@ fn admin_post_json(
         Some(v) => serde_json::to_vec(v).into_app_err("failed to serialize admin request JSON")?,
         None => Vec::new(),
     };
+    let admin_addr = admin.addr;
     let mut stream = TcpStream::connect_timeout(&admin_addr, ADMIN_IO_TIMEOUT).map_err(|err| {
         ohno::app_err!("failed to connect to Azguard admin server at http://{admin_addr}: {err}")
     })?;
     let _ = stream.set_read_timeout(Some(ADMIN_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(ADMIN_IO_TIMEOUT));
 
-    let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {admin_addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+    let mut req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {admin_addr}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
         payload.len()
     );
+    if let Some(token) = &admin.token {
+        req.push_str(&format!("Authorization: {}\r\n", token.bearer()));
+    }
+    req.push_str("\r\n");
     stream
         .write_all(req.as_bytes())
         .into_app_err("failed to send admin request headers")?;

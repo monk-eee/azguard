@@ -207,9 +207,25 @@ jobs:
         run: |
           set -euo pipefail
           trap 'docker logs azguard | tail -30' ERR
-          docker run --detach --name azguard --publish 127.0.0.1:10050:10050 --publish 127.0.0.1:10051:10051 azguard:candidate
           get() { curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 "$@"; }
+          # Without a token file, the image generates one into a private temporary folder.
+          docker run --detach --name azguard-generated --publish 127.0.0.1:10061:10051 azguard:candidate
+          get http://127.0.0.1:10061/readyz
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:10061/status)" = 401
+          docker logs azguard-generated 2>&1 | grep -F admin-token
+          docker rm --force azguard-generated
+          # The container's user (65532) reads the mounted admin token; only the runner sees it.
+          token_file="$RUNNER_TEMP/azguard-admin-token"
+          python3 -c 'import secrets; print("azadm_" + secrets.token_hex(32))' > "$token_file"
+          chmod 0444 "$token_file"
+          docker run --detach --name azguard --publish 127.0.0.1:10050:10050 --publish 127.0.0.1:10051:10051 \
+            --mount "type=bind,source=$token_file,target=/run/azguard-admin-token,readonly" \
+            --env AZGUARD_ADMIN_TOKEN_FILE=/run/azguard-admin-token azguard:candidate
           get http://127.0.0.1:10051/readyz
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:10051/status)" = 401
+          get --header "Authorization: Bearer $(cat "$token_file")" http://127.0.0.1:10051/status | jq --exit-status '.ready == true'
+          get --header "Authorization: Bearer $(cat "$token_file")" --header 'Content-Type: application/json' \
+            --data '{"audience":"api://smoke"}' http://127.0.0.1:10051/admin/tokens/mint | jq --exit-status '.aud == "api://smoke"'
           url='http://127.0.0.1:10050/metadata/identity/oauth2/token?api-version=2019-08-01&resource=https://vault.azure.net'
           token=$(get --header 'X-IDENTITY-HEADER: azguard-local-identity-secret' "$url" | jq --exit-status --raw-output .access_token)
           kid=$(jq --raw-input --raw-output 'split(".")[0] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | .kid' <<< "$token")
