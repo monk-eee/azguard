@@ -111,15 +111,20 @@ Consequences:
 
 ### Results
 
-All 30 checks passed on 23 December 2026.
+All 30 checks passed on 2 January 2027.
 
 | Component | Version tested |
 | --- | --- |
-| Azguard | 0.2.1 plus unreleased changes, built from commit `3e71a19` |
+| Azguard | 0.4.1 plus unreleased changes, built from commit `44d24dd` |
 | Azure SQL Database container | 18.0.256.6210, `sha256:a3591ad6a6b0e47e768de141cd211c0bef2bf0b739cec0ff21b777894d6b411a` |
 | `SELECT @@VERSION` | Microsoft SQL Azure (RTM) - 12.0.2000.8, built 8 December 2026 |
-| Client | Microsoft.Data.SqlClient 6.1.8 on .NET SDK 10.0.405 |
+| Client | Microsoft.Data.SqlClient 8.0.0 with Microsoft.Data.SqlClient.Extensions.Azure 8.0.0 on .NET SDK 10.0.405 |
 | Podman | 6.2.1, Linux x64 |
+
+The previous run, on 23 December 2026, also passed all 30 checks with Azguard 0.2.1 plus
+commit `3e71a19` and Microsoft.Data.SqlClient 6.1.8. Without the Extensions.Azure
+package, SqlClient 8.0.0 answers every `Active Directory` sign-in method with "Cannot find
+an authentication provider".
 
 Not tested:
 

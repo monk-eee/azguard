@@ -16,6 +16,16 @@ routes no longer take that address from the `Host` header alone (#32).
   issuer for the address used, and that a host name Azguard doesn't know gets `403` on
   both ports.
 
+### Changed
+
+- The Azure SQL lab's client uses Microsoft.Data.SqlClient 8.0.0, up from 6.1.8, and
+  adds `Microsoft.Data.SqlClient.Extensions.Azure` 8.0.0. Since SqlClient 7.0, the
+  `Active Directory Managed Identity`, `Active Directory Default` and
+  `Active Directory Service Principal` sign-in methods the lab uses are in that package
+  (#43). It also pins `Microsoft.Bcl.Cryptography` 10.0.16, because SqlClient 8.0.0 brings
+  in 10.0.15, which has GHSA-jhxf-6qff-p2jg. All 30 lab checks pass against the real
+  engine ([ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md#results)).
+
 ### Fixed
 
 - **Revoking a person or app stops everything from the same second that came before it
