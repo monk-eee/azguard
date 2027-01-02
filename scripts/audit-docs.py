@@ -2,8 +2,10 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Audit local Markdown links, anchors, architecture decision records, and the
-Azguard versions and ``=X.Y.Z`` Azuniverse pins that docs repeat from ``Cargo.toml``.
+"""Audit local Markdown links, anchors and architecture decision records, that the
+Azguard versions docs name are the latest published release (the newest ``vX.Y.Z``
+Git tag before ``HEAD``), and that ``=X.Y.Z`` Azuniverse pins match ``Cargo.toml``.
+A line keeps an older version on purpose with ``<!-- keep-version X.Y.Z: why -->``.
 
 Adapted from Azuifer's scripts/audit-docs.py at revision 1cfb1c0.
 Copyright (c) 2026 Azuifer contributors and Azuniverse contributors.
@@ -15,10 +17,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Callable, Sequence
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,9 +187,9 @@ def check_adrs(root: Path) -> list[str]:
 
 
 SEMVER = r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"
-WORKSPACE_VERSION_RE = re.compile(
-    r"^\[workspace\.package\][^\[]*?^version\s*=\s*\"([^\"]+)\"", re.M | re.S
-)
+RELEASE_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")
+KEEP_VERSION_RE = re.compile(r"<!--\s*keep-version\s+v?" + SEMVER + r"\s*:\s*(.*?)\s*-->")
+NO_RELEASE_TAG = "no vX.Y.Z release tag is reachable from HEAD; fetch the tags (fetch-depth: 0 in CI)"
 PLATFORM_PIN_RE = re.compile(
     r"^azuniverse-[\w-]+\s*=\s*(?:\{[^}\n]*?\bversion\s*=\s*)?\"=([^\"]+)\"", re.M
 )
@@ -204,38 +209,118 @@ def history_file(label: str) -> bool:
     )
 
 
-def check_release_versions(root: Path) -> list[str]:
-    """Check versions and Azuniverse pins in docs against the workspace manifest."""
-    manifest = root / "Cargo.toml"
-    if not manifest.is_file():
-        return []
-    text = read_text(manifest)
-    version_match = WORKSPACE_VERSION_RE.search(text)
-    if version_match is None:
-        return ["Cargo.toml: missing [workspace.package] version"]
-    version = version_match.group(1)
-    pins = set(PLATFORM_PIN_RE.findall(text))
+def parse_version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def git_tags(root: Path, *selection: str) -> set[str] | None:
+    """The ``X.Y.Z`` of each ``vX.Y.Z`` tag ``git tag`` selects, or None without Git history."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "tag", "--list", "v*", *selection],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return {match.group(1) for match in map(RELEASE_TAG_RE.match, result.stdout.split()) if match}
+
+
+def latest_release(root: Path) -> str | None:
+    """The newest release tag reachable from HEAD, not counting a tag on HEAD itself.
+
+    A tagged build runs before its docs can name it, so it is checked against the
+    release before it. Works offline, but needs the tags: ``fetch-depth: 0`` in CI.
+    """
+    merged = git_tags(root, "--merged", "HEAD")
+    on_head = git_tags(root, "--points-at", "HEAD")
+    if merged is None or on_head is None:
+        return None
+    return max(merged - on_head, key=parse_version, default=None)
+
+
+class VersionRule(NamedTuple):
+    """Versions ``patterns`` find on a line that ``applies`` must be ``current``, from ``source``."""
+
+    subject: str
+    patterns: tuple[re.Pattern[str], ...]
+    current: str
+    source: str
+    applies: Callable[[str], bool] = lambda line: True
+
+
+def check_version_mentions(
+    label: str, text: str, rules: Sequence[VersionRule]
+) -> tuple[list[str], set[tuple[str, str]]]:
+    """Errors for versions in ``text`` that differ from their rule, and each (subject, version) named.
+
+    A line may keep an older version on purpose, such as the release a test ran against or
+    the one something first shipped in, with ``<!-- keep-version X.Y.Z: why -->``. The
+    marker must give a reason, and it is an error once the line stops naming that version.
+    """
     errors: list[str] = []
+    named: set[tuple[str, str]] = set()
+    for number, line in enumerate(text.splitlines(), start=1):
+        kept: set[str] = set()
+        for marker in KEEP_VERSION_RE.finditer(line):
+            kept.add(marker.group(1))
+            if not marker.group(2):
+                errors.append(f"{label}:{number}: keep-version {marker.group(1)} needs a reason after the colon")
+        line = KEEP_VERSION_RE.sub("", line)
+        found: set[str] = set()
+        for rule in rules:
+            if not rule.applies(line):
+                continue
+            for pattern in rule.patterns:
+                for match in pattern.finditer(line):
+                    version = match.group(1)
+                    found.add(version)
+                    if version in kept:
+                        continue
+                    named.add((rule.subject, version))
+                    if version != rule.current:
+                        errors.append(f"{label}:{number}: names {rule.subject} {version}; {rule.source}")
+        for version in sorted(kept - found):
+            errors.append(
+                f"{label}:{number}: keep-version {version}, but the line no longer names it; remove the marker"
+            )
+    return errors, named
+
+
+def check_release_versions(root: Path) -> list[str]:
+    """Azguard versions in docs name the latest published release (a Git tag), not the
+    version on ``main``, and ``=X.Y.Z`` Azuniverse pins match ``Cargo.toml``."""
+    errors: list[str] = []
+    rules: list[VersionRule] = []
+    released = latest_release(root)
+    if released is None:
+        errors.append(NO_RELEASE_TAG)
+    else:
+        rules.append(
+            VersionRule("Azguard", PRODUCT_VERSION_RES, released, f"the latest release is v{released}")
+        )
+    manifest = root / "Cargo.toml"
+    pins = set(PLATFORM_PIN_RE.findall(read_text(manifest))) if manifest.is_file() else set()
     if len(pins) > 1:
         errors.append(f"Cargo.toml: azuniverse-* pins differ ({', '.join(sorted(pins))})")
-    pin = next(iter(pins)) if len(pins) == 1 else None
+    elif pins:
+        pin = next(iter(pins))
+        rules.append(
+            VersionRule(
+                "Azuniverse",
+                (PLATFORM_PIN_DOC_RE,),
+                pin,
+                f"Cargo.toml pins ={pin}",
+                lambda line: "azuniverse" in line.lower(),
+            )
+        )
     for source in markdown_files(root):
         label = source.relative_to(root).as_posix()
-        if history_file(label):
-            continue
-        for number, line in enumerate(read_text(source).splitlines(), start=1):
-            for pattern in PRODUCT_VERSION_RES:
-                for found in pattern.findall(line):
-                    if found != version:
-                        errors.append(
-                            f"{label}:{number}: names Azguard {found}; Cargo.toml is {version}"
-                        )
-            if pin is not None and "azuniverse" in line.lower():
-                for found in PLATFORM_PIN_DOC_RE.findall(line):
-                    if found != pin:
-                        errors.append(
-                            f"{label}:{number}: pins Azuniverse ={found}; Cargo.toml pins ={pin}"
-                        )
+        if not history_file(label):
+            errors += check_version_mentions(label, read_text(source), rules)[0]
     return errors
 
 
