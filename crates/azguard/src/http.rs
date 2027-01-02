@@ -33,7 +33,7 @@ use azguard_oidc::keys::JwksDocument;
 use azguard_oidc::oauth::{
     AZURE_SQL_AUDIENCE, DEVICE_CODE_GRANT_TYPE, MANAGED_IDENTITY_PATH, OAuthErrorBody,
     OBO_GRANT_TYPE, TokenResponse, V1TokenResponse, constant_time_eq, extract_resource_from_scope,
-    is_azure_sql,
+    first_party_v1_app_id, is_azure_sql, requested_resource,
 };
 use azuniverse_clock::Clock;
 use azuniverse_faults::Faults;
@@ -170,17 +170,37 @@ pub(crate) fn token_issuer(base_url: &str, tenant_id: &str, version: TokenVersio
     }
 }
 
-/// Applies the fixed audience and version Entra uses for Azure SQL Database, whether or not the
-/// app is registered. Other resources keep the audience and version they were given.
+/// Applies the audience and version Entra gives a requested resource. Azure SQL Database always
+/// gets `https://database.windows.net/`. Other first-party Azure resources, registered or not, and
+/// apps that accept v1.0 tokens get a v1.0 token whose audience is `requested` as the client wrote
+/// it, trailing slash and all. Everything else keeps the audience and version it was given.
 pub(crate) fn resource_token_shape(
-    target: &str,
+    requested: &str,
     aud: String,
     version: TokenVersion,
 ) -> (String, TokenVersion) {
-    if is_azure_sql(target) {
+    if is_azure_sql(requested) {
         (AZURE_SQL_AUDIENCE.to_owned(), TokenVersion::V1)
+    } else if version == TokenVersion::V1 || first_party_v1_app_id(requested).is_some() {
+        (requested.to_owned(), TokenVersion::V1)
     } else {
         (aud, version)
+    }
+}
+
+/// Leaves out the claims Entra only puts in the other version's access tokens. A v1.0 token
+/// names its client in `appid`, not `azp` or `azpacr`, and its user in `upn`, not
+/// `preferred_username`.
+pub(crate) fn fit_claims_to_version(claims: &mut EntraClaims, version: TokenVersion) {
+    if version == TokenVersion::V1 {
+        claims.appid = claims.appid.take().or_else(|| claims.azp.clone());
+        claims.azp = None;
+        claims.azpacr = None;
+        claims.upn = claims
+            .upn
+            .take()
+            .or_else(|| claims.preferred_username.clone());
+        claims.preferred_username = None;
     }
 }
 
@@ -561,17 +581,15 @@ async fn handle_token(
     }
 
     let raw_target = match endpoint_version {
-        TokenVersion::V2 => form
-            .get("scope")
-            .and_then(|s| extract_resource_from_scope(s))
-            .map(str::to_owned),
-        TokenVersion::V1 => form
-            .get("resource")
-            .or_else(|| form.get("scope"))
-            .and_then(|s| extract_resource_from_scope(s))
-            .map(str::to_owned),
+        TokenVersion::V2 => form.get("scope"),
+        TokenVersion::V1 => form.get("resource").or_else(|| form.get("scope")),
     };
-    let Some(target) = raw_target else {
+    let Some((target, requested)) = raw_target.and_then(|raw| {
+        Some((
+            extract_resource_from_scope(raw)?.to_owned(),
+            requested_resource(raw)?.to_owned(),
+        ))
+    }) else {
         let missing = if endpoint_version == TokenVersion::V2 {
             "scope"
         } else {
@@ -610,7 +628,7 @@ async fn handle_token(
         }
         None => (target.clone(), endpoint_version, Vec::new()),
     };
-    let (aud, token_version) = resource_token_shape(&target, aud, token_version);
+    let (aud, token_version) = resource_token_shape(&requested, aud, token_version);
 
     let base = resolve_base_url(&state, &headers);
     let claims = build_app_claims(
@@ -691,7 +709,7 @@ fn build_app_claims(
     roles: Vec<String>,
     now: i64,
 ) -> EntraClaims {
-    EntraClaims {
+    let mut claims = EntraClaims {
         aud,
         iss: token_issuer(base_url, &tenant.tenant_id, version),
         iat: now,
@@ -717,7 +735,9 @@ fn build_app_claims(
         xms_cc: Vec::new(),
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
-    }
+    };
+    fit_claims_to_version(&mut claims, version);
+    claims
 }
 
 fn extract_basic_auth(headers: &HeaderMap) -> (Option<String>, Option<String>) {

@@ -6,7 +6,7 @@
 //!   is enabled.
 
 use crate::admin_directory::admin_directory_router;
-use crate::http::resource_token_shape;
+use crate::http::{fit_claims_to_version, resource_token_shape};
 use crate::store::GuardStore;
 use crate::store_enterprise::RevocationSubject;
 use axum::Router;
@@ -73,7 +73,8 @@ pub struct AdminMintRequest {
     pub groups: Vec<String>,
     #[serde(default)]
     pub ttl_secs: Option<i64>,
-    /// Defaults to `1` for Azure SQL Database and `2` for everything else.
+    /// Defaults to `1` for Azure SQL Database and the other first-party Azure resources Entra
+    /// gives v1.0 tokens, and `2` for everything else.
     #[serde(default)]
     pub version: Option<u8>,
 }
@@ -655,7 +656,7 @@ async fn admin_mint_token(
         }
     });
 
-    let claims = EntraClaims {
+    let mut claims = EntraClaims {
         aud: audience.clone(),
         iss: iss.clone(),
         iat: now,
@@ -682,6 +683,7 @@ async fn admin_mint_token(
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };
+    fit_claims_to_version(&mut claims, version);
 
     let Ok(Some(signing_key)) = state.store.signing_key_until(exp).await else {
         return json_response(

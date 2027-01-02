@@ -2,8 +2,8 @@
 //! `v0.3.0`: exchanges a validated incoming user RS256 assertion for a downstream API token.
 
 use crate::http::{
-    HttpState, internal_error, json_response, now_iso, now_secs, resolve_base_url,
-    resource_token_shape, token_issuer,
+    HttpState, fit_claims_to_version, internal_error, json_response, now_iso, now_secs,
+    resolve_base_url, resource_token_shape, token_issuer,
 };
 use crate::store::TenantRecord;
 use axum::body::Body;
@@ -267,6 +267,7 @@ pub async fn handle_obo_grant(
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };
+    fit_claims_to_version(&mut downstream_claims, version);
 
     let member_of_url = format!("{base_trimmed}/v1.0/users/{}/memberOf", user_claims.oid);
     apply_group_overage(

@@ -84,6 +84,7 @@ tenant = "contoso-local"
 client_id = "{ORDERS}"
 display_name = "orders"
 identifier_uris = ["api://orders"]
+access_token_version = 2
 
 [[users]]
 tenant = "contoso-local"
@@ -392,10 +393,15 @@ fn every_grant_issues_the_tokens_azure_sql_expects() {
         assert_eq!(claims.oid, DBA_OID);
         assert_sql_shape(&claims);
 
-        // Other resources keep the audience they already had.
+        // Key Vault is first-party too: a v1.0 token for the address the client asked for.
         let form = format!("{app}&scope=https://vault.azure.net/.default");
-        let vault = lab.json("POST", &v2, &[FORM], &form).await;
-        assert_eq!(lab.claims(&vault).await.aud, VAULT);
+        let vault = lab
+            .claims(&lab.json("POST", &v2, &[FORM], &form).await)
+            .await;
+        assert_eq!(
+            (vault.aud.as_str(), vault.ver.as_str()),
+            ("https://vault.azure.net", "1.0")
+        );
         let path = format!("{mi}https://vault.azure.net");
         let vault = lab.claims(&lab.json("GET", &path, &imds, "").await).await;
         assert_eq!(
@@ -432,6 +438,122 @@ fn asking_for_azure_sql_as_well_leaves_the_other_apis_token_alone() {
             assert!(claims.iss.ends_with("/v2.0"), "{scope}");
             assert_eq!(claims.roles, ["Orders.Approve"], "{scope}");
             assert_eq!(claims.scp.as_deref(), Some("read"), "{scope}");
+        }
+    });
+}
+
+/// Entra gives first-party Azure resources v1.0 tokens whichever endpoint the client calls, with
+/// the audience exactly as the client asked for it (captured from real Entra for Azure Cache for
+/// Redis with the Azure CLI).
+#[test]
+fn first_party_resources_get_v1_tokens_for_the_resource_as_requested() {
+    run(|lab| async move {
+        let v2 = format!("/{TID}/oauth2/v2.0/token");
+        let v1 = format!("/{TID}/oauth2/token");
+        let app = format!(
+            "grant_type=client_credentials&client_id={WRITER}&client_secret=writer-test-secret"
+        );
+        let mi = "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=";
+        let imds = [("Metadata", "true")];
+        let mut issued = Vec::new();
+        for (scope, audience) in [
+            (
+                "https://redis.azure.com/.default",
+                "https://redis.azure.com",
+            ),
+            (
+                "https://redis.azure.com//.default",
+                "https://redis.azure.com/",
+            ),
+            (
+                "acca5fbb-b7e4-4009-81f1-37e38fd66d78/.default",
+                "acca5fbb-b7e4-4009-81f1-37e38fd66d78",
+            ),
+        ] {
+            let form = format!("{app}&scope={scope}");
+            issued.push((lab.json("POST", &v2, &[FORM], &form).await, audience));
+        }
+        let form = format!("{app}&resource=https://redis.azure.com/");
+        issued.push((
+            lab.json("POST", &v1, &[FORM], &form).await,
+            "https://redis.azure.com/",
+        ));
+        for resource in [
+            "https://redis.azure.com/",
+            "https://storage.azure.com",
+            "https://servicebus.azure.net",
+            "https://management.azure.com/",
+        ] {
+            let path = format!("{mi}{resource}");
+            issued.push((lab.json("GET", &path, &imds, "").await, resource));
+        }
+        for (token, audience) in &issued {
+            let claims = lab.claims(token).await;
+            assert_eq!(claims.aud, *audience);
+            assert_eq!(claims.ver, "1.0", "{audience}");
+            assert!(claims.iss.ends_with(&format!("/{TID}/")), "{}", claims.iss);
+            assert_eq!(claims.appid.as_deref(), Some(WRITER), "{audience}");
+            assert_eq!((claims.azp, claims.azpacr), (None, None), "{audience}");
+        }
+
+        let scope = "https://redis.azure.com/.default offline_access";
+        let refresh = lab
+            .store
+            .create_refresh_token(TID, WRITER, DBA_OID, scope, 3600)
+            .await
+            .expect("refresh token");
+        let form = format!("grant_type=refresh_token&client_id={WRITER}&refresh_token={refresh}");
+        let user = lab
+            .claims(&lab.json("POST", &v2, &[FORM], &form).await)
+            .await;
+        assert_eq!(
+            (user.aud.as_str(), user.ver.as_str()),
+            ("https://redis.azure.com", "1.0")
+        );
+        assert_eq!(user.upn.as_deref(), Some("o'dba@contoso.local"));
+        assert_eq!((user.azp, user.preferred_username), (None, None));
+    });
+}
+
+/// The resource decides the version, not the endpoint: an app that accepts v2.0 tokens gets
+/// them from the v1.0 endpoint and Managed Identity too.
+#[test]
+fn an_app_that_accepts_v2_tokens_gets_them_from_every_endpoint() {
+    run(|lab| async move {
+        let app = format!(
+            "grant_type=client_credentials&client_id={WRITER}&client_secret=writer-test-secret"
+        );
+        let v2 = format!("/{TID}/oauth2/v2.0/token");
+        let v1 = format!("/{TID}/oauth2/token");
+        let mi = "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=api://orders";
+        for token in [
+            lab.json(
+                "POST",
+                &v2,
+                &[FORM],
+                &format!("{app}&scope=api://orders/.default"),
+            )
+            .await,
+            lab.json(
+                "POST",
+                &v1,
+                &[FORM],
+                &format!("{app}&resource=api://orders"),
+            )
+            .await,
+            lab.json("GET", mi, &[("Metadata", "true")], "").await,
+        ] {
+            let claims = lab.claims(&token).await;
+            assert_eq!(
+                (claims.aud.as_str(), claims.ver.as_str()),
+                ("api://orders", "2.0")
+            );
+            assert!(
+                claims.iss.ends_with(&format!("/{TID}/v2.0")),
+                "{}",
+                claims.iss
+            );
+            assert_eq!(claims.azp.as_deref(), Some(WRITER));
         }
     });
 }
@@ -687,14 +809,17 @@ fn graph_takes_tokens_for_an_app_registered_with_its_address() {
             .send("POST", "/admin/apps", &json, &app.to_string())
             .await;
         assert_eq!(status, 201, "{reply}");
-        for resource in ["https://graph.microsoft.com", &own] {
+        for (resource, audience) in [
+            ("https://graph.microsoft.com", "https://graph.microsoft.com"),
+            (own.as_str(), DIRECTORY),
+        ] {
             let form = format!(
                 "grant_type=client_credentials&client_id={WRITER}\
                  &client_secret=writer-test-secret&scope={resource}/.default"
             );
             let path = format!("/{TID}/oauth2/v2.0/token");
             let token = lab.json("POST", &path, &[FORM], &form).await;
-            assert_eq!(lab.claims(&token).await.aud, DIRECTORY);
+            assert_eq!(lab.claims(&token).await.aud, audience);
             let token = token["access_token"].as_str().expect("token");
             let (status, reply) = lab
                 .send("GET", "/v1.0/users", &[("Authorization", token)], "")

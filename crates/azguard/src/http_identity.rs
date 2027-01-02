@@ -3,8 +3,8 @@
 
 use crate::faults::maybe_inject_http_fault;
 use crate::http::{
-    HttpState, internal_error, json_response, now_iso, now_secs, resolve_base_url,
-    resource_token_shape, token_issuer,
+    HttpState, fit_claims_to_version, internal_error, json_response, now_iso, now_secs,
+    resolve_base_url, resource_token_shape, token_issuer,
 };
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -15,6 +15,7 @@ use azguard_oidc::claims::{
 use azguard_oidc::oauth::{
     IMDS_API_VERSION, MANAGED_IDENTITY_API_VERSION, MANAGED_IDENTITY_PATH, ManagedIdentityResponse,
     OAuthErrorBody, cae_www_authenticate_header, constant_time_eq, extract_resource_from_scope,
+    requested_resource,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -337,6 +338,7 @@ pub async fn managed_identity_token(
     };
 
     let clean_resource = extract_resource_from_scope(resource).unwrap_or(resource);
+    let requested = requested_resource(resource).unwrap_or(resource);
     let resource_app = state
         .store
         .find_application(&tenant.tenant_id, clean_resource)
@@ -346,7 +348,7 @@ pub async fn managed_identity_token(
     let version = resource_app
         .as_ref()
         .map_or(TokenVersion::V2, |app| app.access_token_version);
-    let (aud, version) = resource_token_shape(clean_resource, clean_resource.to_owned(), version);
+    let (aud, version) = resource_token_shape(requested, clean_resource.to_owned(), version);
     let (caller_client_id, caller_oid, mut roles) = match mi_app {
         Some(app) => {
             let assigned = match resource_app {
@@ -381,7 +383,7 @@ pub async fn managed_identity_token(
     let now = now_secs(state.clock.as_ref());
     let exp = now + tenant.access_token_ttl_secs;
     let base = resolve_base_url(&state, &headers);
-    let claims = EntraClaims {
+    let mut claims = EntraClaims {
         aud,
         iss: token_issuer(&base, &tenant.tenant_id, version),
         iat: now,
@@ -408,6 +410,7 @@ pub async fn managed_identity_token(
         uti: Uuid::new_v4().simple().to_string(),
         rh: "0.AZGUARD".to_owned(),
     };
+    fit_claims_to_version(&mut claims, version);
     let Ok(Some(signing_key)) = state.store.signing_key_until(exp).await else {
         return internal_error();
     };
