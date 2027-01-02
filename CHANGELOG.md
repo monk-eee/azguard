@@ -15,6 +15,8 @@ routes no longer take that address from the `Host` header alone (#32).
   `65532:65532`, that Docker reports it healthy, that OpenID discovery answers with the
   issuer for the address used, and that a host name Azguard doesn't know gets `403` on
   both ports.
+- `azguard.exe` has Windows version details. Its product name, version, description and
+  copyright now show in Windows and in code-signing checks; see [Releasing](CONTRIBUTING.md#releasing).
 
 ### Changed
 

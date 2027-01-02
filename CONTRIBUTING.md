@@ -94,3 +94,12 @@ pull request.
    release on purpose, such as dated test evidence, ends with
    `<!-- keep-version X.Y.Z: why -->`; the audit fails if the reason is missing or once the
    line stops naming that version.
+
+`azguard.exe` carries a Windows version resource, which code signing and Windows security
+tools read. The [build script](crates/azguard/build.rs) embeds it for Windows targets only,
+using [`winresource`](https://crates.io/crates/winresource) and the resource compiler of the
+Windows SDK. It takes the file and product versions from the crate version and the company
+and copyright from `crates/azguard/LICENSE-MIT`, so they can't drift. The
+[`version_resource` test](crates/azguard/tests/version_resource.rs) reads them back from the
+built executable in the Windows leg of CI. To check a downloaded executable, run
+`(Get-Item azguard.exe).VersionInfo | Format-List` in PowerShell.
