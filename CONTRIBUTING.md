@@ -22,7 +22,8 @@ cargo deny --all-features --locked check
 uv run scripts/audit-docs.py
 uv run scripts/audit-file-size.py
 uv run scripts/audit-packages.py
-uv run scripts/test_audits.py
+uv run python -m unittest discover -s scripts -p "test_*.py"
+uv run python -m unittest discover -s packaging -p "test_*.py"
 ```
 
 On Windows, set `CARGO_TARGET_DIR` to a local cache directory (for example on drive `D:`)
@@ -30,7 +31,7 @@ rather than committing machine-specific paths.
 
 ## Replaying documented commands
 
-A `console` block whose line before the fence is `<!-- replay -->` is checked against the build. CI replays every marked block after the Rust tests on each system it checks, using Azuniverse's shared [`replay-docs.py`](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/scripts/replay-docs.py) pinned to a commit ([Azuniverse ADR-0032](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/docs/adr.d/0032-replay-documented-commands-in-every-product.md)). A line starting `$ ` is a command and the lines after it are its output; `[..]` matches any text within a line, a line of `...` any number of lines, and `[version]` the workspace version. Only `azguard` and loopback `curl` run, without a shell. [replay.toml](replay.toml) names the binary, the ports `serve` announces on standard output and the line after which it is ready. When a block fails, correct the page, not the product. To replay locally from the repository root:
+A `console` block whose line before the fence is `<!-- replay -->` is checked against the build. CI replays every marked block after the Rust tests on each system it checks, with Azuniverse's shared [`replay-docs` action](https://github.com/monk-eee/azuniverse/tree/242d415a8dc68de64cd3573f4098f30339ea68f6/.github/actions/replay-docs), which runs [`replay-docs.py`](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/scripts/replay-docs.py), both pinned to a commit ([Azuniverse ADR-0032](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/docs/adr.d/0032-replay-documented-commands-in-every-product.md)). A line starting `$ ` is a command and the lines after it are its output; `[..]` matches any text within a line, a line of `...` any number of lines, and `[version]` the workspace version. Only `azguard` and loopback `curl` run, without a shell. [replay.toml](replay.toml) names the binary, the ports `serve` announces on standard output and the line after which it is ready. When a block fails, correct the page, not the product. To replay locally from the repository root:
 
 ```sh
 uv run https://raw.githubusercontent.com/monk-eee/azuniverse/242d415a8dc68de64cd3573f4098f30339ea68f6/scripts/replay-docs.py --repo-root .
@@ -81,3 +82,7 @@ pull request.
    `auth_mode: bootstrap_token` is only for creating a new crate: add a short-lived
    `CARGO_REGISTRY_TOKEN` to the `release` environment, publish, register Trusted Publishing
    for the crate, then delete the secret and revoke the token.
+5. Update Homebrew: open a pull request on
+   [`monk-eee/homebrew-tap`](https://github.com/monk-eee/homebrew-tap) that replaces
+   `Formula/azguard.rb` with the release's `azguard.rb` asset. The Release workflow
+   generates that formula from the release's `SHA256SUMS` but doesn't push it to the tap.

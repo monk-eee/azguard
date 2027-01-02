@@ -18,7 +18,7 @@ Run services protected by **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`),
 
 ## Status
 
-**[`v0.4.0`](https://github.com/monk-eee/azguard/releases/tag/v0.4.0) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.4.0`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.4.0`](https://github.com/monk-eee/azguard/releases/tag/v0.4.0) published (`azguard-oidc` and `azguard` on [crates.io](https://crates.io/crates/azguard), Homebrew `monk-eee/tap/azguard`, multi-arch `ghcr.io/monk-eee/azguard:0.4.0`, and 6 signed native binaries on GitHub Releases).** `main` has changes not yet released; see the [changelog](CHANGELOG.md#unreleased).
 
 - **OIDC Discovery & Instance Metadata**: `/{tenant}/v2.0/.well-known/openid-configuration`, `/{tenant}/.well-known/openid-configuration`, `/{tenant}/discovery/v2.0/keys`, `/{tenant}/discovery/keys`, and `/common/discovery/instance`.
 - **RS256 Signing & Live Key Rotation**: Pure-Rust zero-`unsafe` RSA-2048 key generation with PKCS#8 persistence, constant-time `ring` RS256 signing/verification, `{tenantid}` key `issuer` templates, and `POST /admin/keys/rotate` zero-downtime key rotation.
@@ -97,7 +97,7 @@ curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10050/contoso.local/v2.0/.well-
 eval "$(azguard env)"
 ```
 
-`serve` prints where it listens and where it wrote the admin token. `/readyz` and `/healthz` on the admin port need no token, and neither does OpenID discovery on `10050`:
+`serve` prints where it listens and where it wrote the admin token on standard output. This is on `main` and not yet released: `v0.4.0` reports the listeners and the token's location only in its log on standard error. `/readyz` and `/healthz` on the admin port need no token, and neither does OpenID discovery on `10050`:
 
 <!-- replay -->
 ```console
@@ -128,29 +128,35 @@ With a non-loopback `--bind`, the admin listener stays on `127.0.0.1` unless you
 
 ## Interoperability with Azuniverse
 
-Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.4.0`). Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
+Azguard is the shared **Entra ID RS256 identity provider** for the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family. It is built on the published `azuniverse-*` `=0.4.0` crates. Every downstream emulator consumes Azguard's standard OIDC/JWKS endpoint over HTTP/HTTPS — no shared libraries or private IPC:
 
 ```sh
 # Start Azguard with your tenant/app/role topology
 azguard serve --in-memory --seed azguard.toml
 ```
 
-Then point any combination of resource emulators at Azguard's live JWKS URL (`http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys`) — all four auto-refresh on `POST /admin/keys/rotate` without restarts:
+Then point any combination of resource emulators at Azguard's live JWKS URL (`http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys`). Each picks up new keys after `POST /admin/keys/rotate` without a restart:
 
 - **[Azuifer](https://github.com/monk-eee/azuifer) (Storage):** `azuifer serve --in-memory --tls-generate --oauth jwks --oauth-jwks http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --oauth-issuer "<v1>,<v2>" --oauth-audience <storage-aud>`
 - **[Azcipher](https://github.com/monk-eee/azcipher) (Key Vault):** `azcipher serve --in-memory --location ./vault --tls-generate --auth jwks --authz roles --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --jwks-issuer <v1> --jwks-issuer <v2>`
 - **[Azbus](https://github.com/monk-eee/azbus) (Service Bus):** `azbus serve --in-memory --queue orders --auth jwks --authz roles --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --jwks-issuer <v1> --jwks-issuer <v2> --jwks-audience <sb-aud>`
 - **[Azcrate](https://github.com/monk-eee/azcrate) (Container Registry):** `azcrate serve --registry http://127.0.0.1:5000 --location ./crate --auth jwks --jwks-url http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --issuer <v1> --issuer <v2> --audience <acr-aud>`
-- **Workbench UI & one-command local stack:** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010`, with the host's token in `AZUNIVERSE_ADMIN_TOKEN_FILE` or `AZUNIVERSE_ADMIN_TOKEN`, to auto-register Azguard and its own admin token into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) Entra ID Explorer (mint tokens, decode JWTs in memory, rotate keys, trigger CAE revocation, and advance `TestClock` in lockstep), or launch the whole family in one command with the [Azuniverse local stack guide](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md).
+- **[Azforge](https://github.com/monk-eee/azforge) (GitHub and Azure Repos):** `azforge serve --azure-issuer <issuer> --azure-jwks http://127.0.0.1:10050/<tenant>/discovery/v2.0/keys --azure-member appid:<client-id>:<project>:contribute`. Azforge trusts one issuer, so give it the one in the tokens you send. Tokens need the Azure DevOps audience `499b84ac-1321-427f-aa17-267ca6975798` unless you pass `--azure-audience` ([signed Azure requests](https://github.com/monk-eee/azforge/blob/main/docs/clients.md#signed-azure-requests)).
+- **[Azredit](https://github.com/monk-eee/azredit) (Cache for Redis):** runs as the container `ghcr.io/monk-eee/azredit:0.1.0`, TLS on port `6380`. Put it and Azguard on one container network, start Azguard with `--bind 0.0.0.0 --public-url http://azguard:10050`, and set `AZREDIT_JWKS_URL=http://azguard:10050/<tenant>/discovery/v2.0/keys` and `AZREDIT_ISSUER="<v2> <v1>"` (space-separated). Clients sign in with `AUTH <oid> <token>` using a token for `https://redis.azure.com`, where the username is the token's `oid` ([run it with Azguard](https://github.com/monk-eee/azredit#run-it-with-azguard)).
+- **Workbench UI & one-command local stack:** `azuniverse up --with azguard` starts Azguard and registers it. To register an Azguard you start yourself, export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010`, with the host's token in `AZUNIVERSE_ADMIN_TOKEN_FILE` or `AZUNIVERSE_ADMIN_TOKEN`. Azguard then registers itself and its own admin token into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) Entra ID Explorer (mint tokens, decode JWTs in memory, rotate keys, trigger CAE revocation, and advance `TestClock` in lockstep). If the host's token can't be read, Azguard warns and runs standalone. To launch the whole family, see the [Azuniverse local stack guide](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md).
+
+Here `<v1>` is `http://127.0.0.1:10050/<tenant>/` and `<v2>` is `http://127.0.0.1:10050/<tenant>/v2.0`, or the same paths under `--public-url`.
 
 | Product | Azure service | Default ports | Latest |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.4.0` |
-| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.3` |
-| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.4` |
-| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.4` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.4.1` |
+| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.7.0` |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.3.0` |
+| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.3.0` |
 | **Azguard** *(this repo)* | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.4.0` |
-| **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.4` |
+| **[Azcrate](https://github.com/monk-eee/azcrate)** | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.2.0` |
+| **[Azforge](https://github.com/monk-eee/azforge)** | GitHub and Azure Repos (Git over HTTP and REST APIs) | `10070` Git and APIs, `10071` admin | `v0.1.7` |
+| **[Azredit](https://github.com/monk-eee/azredit)** | Azure Cache for Redis (Redis 6.0.20 fork, container only) | `6380` TLS | `v0.1.0` |
 
 ## Sign in with a certificate
 
@@ -280,7 +286,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Inside FS
 | Port | Role |
 | --- | --- |
 | `10050` | Entra OIDC / OAuth 2.0 / Managed Identity HTTP or HTTPS listener |
-| `10051` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/admin/keys/rotate`, `/admin/tokens/mint`). Every route except `/healthz` and `/readyz` needs the [admin token](#admin-api-token); POSTs that change state need `Content-Type: application/json`. On `127.0.0.1` unless `--bind` is loopback or `--admin-bind same` |
+| `10051` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*` with `--test-clock`, `/faults` with `--fault-injection`, and `/admin/*` such as `/admin/keys/rotate` and `/admin/tokens/mint`). Every route except `/healthz` and `/readyz` needs the [admin token](#admin-api-token); POSTs that change state need `Content-Type: application/json`. On `127.0.0.1` unless `--bind` is loopback or `--admin-bind same` |
 
 ## Workspace crates
 
@@ -304,8 +310,11 @@ Repository audits (Python 3.11+, stdlib only):
 uv run scripts/audit-docs.py
 uv run scripts/audit-file-size.py
 uv run scripts/audit-packages.py
-uv run scripts/test_audits.py
+uv run python -m unittest discover -s scripts -p "test_*.py"
+uv run python -m unittest discover -s packaging -p "test_*.py"
 ```
+
+To replay the README's documented commands against your build, see [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands).
 
 ## Project docs
 

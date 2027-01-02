@@ -4,7 +4,7 @@
 
 **Repository:** `monk-eee/azguard`
 **License:** `MIT OR Apache-2.0`
-**Status:** Draft v1 (MISE 2.7.0 runtime spike passed 11/11; ready for repo bootstrap and ADR-0001)
+**Status:** Implemented through [`v0.4.0`](https://github.com/monk-eee/azguard/releases/tag/v0.4.0) (see the [changelog](../../CHANGELOG.md)). Section 5 keeps the original per-release plan and marks what isn't built. The MISE 2.7.0 runtime spike in section 3 passed 11/11 before [ADR-0001](../adr.d/0001-workspace-rs256-and-entra-v01-contract.md).
 
 > Personal open-source project. Not affiliated with, endorsed by, or supported by Microsoft. "Azure", "Microsoft Entra ID", "MSAL", and "MISE" are used only to describe wire compatibility. **Never put production secrets, real tenant credentials, real client secrets, or production signing keys into Azguard.** Azguard issues synthetic local tokens signed by ephemeral or local-only RSA keys for development and testing.
 
@@ -16,7 +16,7 @@ Azguard is an open-source, single-binary Rust emulator for **Microsoft Entra ID 
 
 Applications keep their real production authentication middleware and SDKs — **MISE 2.x** (`Microsoft.Identity.ServiceEssentials`), `Microsoft.Identity.Web`, MSAL (`.NET`, `Python`, `JavaScript`, `Java`, `Go`), `Azure.Identity` (`DefaultAzureCredential`), and custom RS256 JWKS validators — and point their `Instance` / `Authority` / `IDENTITY_ENDPOINT` configuration at Azguard.
 
-Azguard builds on pinned `azuniverse-*` (`=0.4.0`) platform crates for CLI plumbing, `arty` runtime bootstrap, admin/health/metrics server, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, request tracing/redaction, SQLite WAL storage, and host discovery. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
+Azguard builds on pinned `azuniverse-*` (`=0.4.0`) platform crates for CLI plumbing, `arty` runtime bootstrap, the admin/health/metrics server and admin token, shared `TestClock`, fault injection, idempotent TOML seeding, local CA/TLS, and SQLite WAL storage. Azguard itself contains only Entra ID authentication protocol semantics; `azuniverse-identity` stays the small reusable validator/challenge library for platform consumers.
 
 ---
 
@@ -76,7 +76,7 @@ The compatibility boundary is the **Entra ID Authentication Wire Contract** acro
 3. **Azure Credential Endpoints** (App Service Managed Identity `IDENTITY_ENDPOINT` + AKS Workload Identity federated token files).
 4. **Optional Minimal Graph Profile/Group Shim** (opt-in `/v1.0/me` and `/v1.0/users/{id}/memberOf` for group-overage & user-profile consumers).
 
-Every operation is tracked in canonical conformance manifests under `specs/conformance/entra.json` using the standard Azuniverse states (`exact`, `compatible`, `known-difference`, `unsupported`) and exported via `azguard conformance export`. Never claim parity beyond recorded/tested evidence.
+Every operation is tracked in the canonical conformance manifest [`crates/azguard/conformance/entra.json`](../../crates/azguard/conformance/entra.json) using the standard Azuniverse states (`exact`, `compatible`, `known-difference`, `unsupported`) and exported via `azguard conformance export`. Never claim parity beyond recorded/tested evidence.
 
 ---
 
@@ -106,8 +106,8 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
   - Optional AKS Workload Identity helper writing a signed OIDC federated token file (`AZURE_FEDERATED_TOKEN_FILE`) accepted by Azguard's `client_assertion` flow.
 - **Seeding, TLS & CLI:**
   - Idempotent `--seed azguard.toml` via `azuniverse-seed`.
-  - `--tls-generate` / `--tls-cert/--tls-key` / `--tls-pfx` via `azuniverse-tls`, plus `azguard ca export --format pem`.
-  - CLI subcommands: `serve`, `status`, `doctor`, `reset`, `env`, `token mint`, `keys rotate`, `conformance export`.
+  - `--tls-generate` / `--tls-cert/--tls-key` / `--tls-pfx` via `azuniverse-tls`, plus `azguard ca export --output <path>` (PEM).
+  - CLI subcommands: `serve`, `status`, `doctor`, `reset`, `env`, `token mint`, `token federated`, `keys rotate`, `ca export`, `conformance export`.
 - **v0.1.0 Acceptance Gate:**
   - Both `Docs.TaxonomyService` (.NET + MISE 2.7.0) and `Docs.rTaxonomyService` (Rust `TAXONOMY_AUTH=entra`) validate Azguard RS256 tokens end-to-end across `401`, `403`, and `200` role paths (`Admin`, `Corporate.All`, `Private.All`, `Localization.All`, `Corp.Write`).
   - All 5 official `Azure.Identity` SDKs (`.NET`, `Python`, `JavaScript`, `Java`, `Go`) acquire RS256 tokens via `DefaultAzureCredential` (`IDENTITY_ENDPOINT` + `IDENTITY_HEADER`) and `ClientSecretCredential`.
@@ -144,11 +144,11 @@ Every operation is tracked in canonical conformance manifests under `specs/confo
 
 ### `v0.4.0+` — Ecosystem Matrix, `azuniverse up`, Benchmarks & Releases
 
-- **5-SDK Verification Matrix in CI:** MSAL + `Azure.Identity` across `.NET`, `Python`, `JavaScript`, `Java`, `Go`, plus `Microsoft.Identity.Web` / MISE 2.x, FastAPI, Express, and Spring Security probes.
-- **Family Orchestration (`azuniverse up --with azguard,azuifer,azcipher,azbus`):**
-  - Single shared `TestClock` and single Azguard RS256 JWKS trusted by Azuifer, Azcipher, Azbus, and user services simultaneously.
+- **5-SDK Verification Matrix in CI:** `Azure.Identity` `DefaultAzureCredential` across `.NET`, `Python`, `JavaScript`, `Java`, `Go` ([tests/sdk-matrix](../../tests/sdk-matrix/README.md)), plus MSAL certificate sign-in for `.NET` and `Python` ([tests/msal-certificate](../../tests/msal-certificate)). *Not built:* `Microsoft.Identity.Web` / MISE 2.x, FastAPI, Express, and Spring Security probes in CI.
+- **Family Orchestration (`azuniverse up --with azguard`):**
+  - One Azguard RS256 JWKS trusted by Azuifer, Azcipher, Azbus, Azcrate, Azforge, Azredit, and user services simultaneously, and one shared `TestClock` across the products that support it (Azforge and Azredit don't). `azuniverse up` starts Azguard itself; Azguard started separately registers with the host through `AZUNIVERSE_ADMIN_URL` and the host's admin token.
 - **Conformance, Benchmarks & Packaging:**
-  - `azuniverse-testkit` sanitized wire cassettes, `azuniverse-bench` load suite (token mint + JWKS p50/p99), 6-target native binaries + SBOM + provenance, Homebrew formula (`monk-eee/tap/azguard`), and non-root Azure Linux OCI image for FSTOP.
+  - `azuniverse-bench` load suite (`cargo run --release --locked -p azguard --example bench`), 6-target native binaries + SPDX SBOM + signed provenance, Homebrew formula (`monk-eee/tap/azguard`), crates.io via Trusted Publishing, and a non-root Azure Linux distroless OCI image (`ghcr.io/monk-eee/azguard`) for FSTOP. *Not built:* `azuniverse-testkit` sanitized wire cassettes.
 
 ---
 
@@ -168,13 +168,13 @@ MISE 2.x / Microsoft.Identity.Web / MSAL / Azure.Identity / Rust Entra validator
                        |                               |
                  azguard-oidc                 azuniverse-* (=0.4.0)
            (sans-I/O Entra protocol,    (runtime, clock, store, tls, faults,
-            claims, PKCE, AADSTS)        trace, seed, discovery, testkit, bench)
+            claims, PKCE, AADSTS)        seed; dev-only: bench, identity)
 ```
 
 - `#![forbid(unsafe_code)]`, `clippy::unwrap_used` and `clippy::expect_used` denied outside tests, Rust 2024 edition.
 - `azguard-oidc` stays transport-independent (no `axum`/`tokio` dependency) and models Entra v1/v2 claims, discovery docs, JWKS, PKCE, OAuth2 request/response validation, and `AADSTS*` errors cleanly.
-- RSA key generation and RS256 signing use a zero-`unsafe`, `deny.toml`-compliant Rust dependency (evaluated in ADR-0001 before implementation; e.g., pure-Rust `rsa` + `sha2` or verified equivalent).
-- All secrets, signing private keys, client secrets, refresh tokens, and minted JWTs are wrapped in `data_privacy::Sensitive` and redacted by `azuniverse-trace` so they never appear in logs, error messages, or cassettes.
+- RSA-2048 key generation is zero-`unsafe` pure Rust (`num-bigint` primes from `ring`'s system randomness), and `ring` does RS256 signing and verification ([ADR-0001](../adr.d/0001-workspace-rs256-and-entra-v01-contract.md)).
+- Signing private keys, client secrets, refresh tokens, auth codes, and minted JWTs are kept out of logs and error messages. `RsaSigningKey`, `MintedJwt` and `ApplicationRecord` implement `Debug` without their secrets.
 
 ---
 
@@ -185,7 +185,7 @@ Azguard reserves the **`10050` block** in the Azuniverse port registry (all over
 | Port | Flag | Protocol / Role |
 | --- | --- | --- |
 | `10050` | `--port` | Entra OIDC / OAuth 2.0 / Managed Identity HTTP or HTTPS listener (bind `443` in containers when serving strict no-port HTTPS validators like `Docs.rTaxonomyService`). |
-| `10051` | `--admin-port` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*`, `/faults/*`, `/admin/keys/rotate`, `/admin/tokens/mint`, `/admin/tokens/revoke`, optional `/ui`). Every route except `/healthz` and `/readyz` needs `Authorization: Bearer <admin token>`; on `127.0.0.1` unless `--bind` is loopback or `--admin-bind same`. |
+| `10051` | `--admin-port` | Azuniverse admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/clock/*` with `--test-clock`, `/faults` with `--fault-injection`, `/admin/keys/*`, `/admin/tokens/*` including `mint` and `revoke`, `/admin/device/*`, and the admin directory `/admin/tenants`, `/admin/apps`, `/admin/users`, `/admin/assignments`). Every route except `/healthz` and `/readyz` needs `Authorization: Bearer <admin token>`; on `127.0.0.1` unless `--bind` is loopback or `--admin-bind same`. |
 
 ### FSTOP contract (`entra-auth/v1`)
 
@@ -198,18 +198,17 @@ An FSTOP pack adds an `azguard` component providing `entra-auth/v1` (OIDC author
 
 ## 8. Persistence model (SQLite WAL)
 
-Backed by `azuniverse-store` (`=0.4.0`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`):
+Backed by `azuniverse-store` (`=0.4.0`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`). The schema is at migration 5 (`azguard doctor` reports it); times are whole seconds except on `signing_keys`:
 
-- `signing_keys`: `(kid, alg, state [active|verify_only|retired], pkcs8_der_or_path, n_b64, e_b64, x5t, created_at_ms, retired_at_ms)`.
-- `tenants`: `(tenant_id, name, domain, default_token_ttl_secs, default_refresh_ttl_secs)`.
-- `applications`: `(tenant_id, client_id, object_id, display_name, identifier_uris_json, access_token_version, redirect_uris_json, app_roles_json, scopes_json)`.
-- `client_credentials`: `(client_id, kind [secret|jwk_public], key_id, secret_hash_or_jwk, expires_at_ms)`.
+- `signing_keys`: `(kid, state [active|verify_only], pkcs8_der, created_at_ms, retired_at_ms)`. `DELETE /admin/keys/{kid}` removes a key.
+- `tenants`: `(tenant_id, name, domain, access_token_ttl_secs, refresh_token_ttl_secs, group_overage_threshold)`.
+- `applications`: `(tenant_id, client_id, object_id, display_name, identifier_uris_json, access_token_version, client_secret, managed_identity, app_roles_json, scopes_json, redirect_uris_json, federated_subjects_json, federated_issuers_json, certificates_json)`.
 - `users`: `(tenant_id, oid, upn, display_name, email, groups_json)`.
-- `role_assignments`: `(tenant_id, resource_client_id, principal_oid, principal_type [app|user], roles_json, scopes_json)`.
-- `auth_codes`: `(code_hash, tenant_id, client_id, user_oid, redirect_uri, scope, nonce, code_challenge, code_challenge_method, expires_at_ms, consumed_at_ms)`.
-- `refresh_tokens`: `(token_hash, family_id, tenant_id, client_id, user_oid, scope, issued_at_ms, expires_at_ms, revoked_at_ms)`.
-- `device_codes`: `(device_code_hash, user_code, tenant_id, client_id, scope, status [pending|approved|denied|consumed], user_oid, expires_at_ms)`.
-- `revocations`: `(tenant_id, subject_kind [oid|appid|uti], subject_id, not_before_ms, reason)`.
+- `role_assignments`: `(tenant_id, resource_client_id, principal_oid, roles_json, scopes_json)`.
+- `auth_codes`: `(code_hash, tenant_id, client_id, user_oid, redirect_uri, scope, nonce, code_challenge, code_challenge_method, expires_at_secs, consumed_at_secs)`.
+- `refresh_tokens`: `(token_hash, family_id, tenant_id, client_id, user_oid, scope, issued_at_secs, expires_at_secs, revoked_at_secs)`.
+- `device_codes`: `(device_code_hash, user_code, tenant_id, client_id, scope, status [pending|approved|denied|consumed], user_oid, expires_at_secs)`.
+- `revocations`: `(id, tenant_id, subject_kind [oid|appid|uti], subject_id, not_before_secs, reason)`.
 
 ---
 
