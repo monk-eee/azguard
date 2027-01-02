@@ -66,7 +66,8 @@ azguard [version]
 <!-- replay -->
 ```console
 $ azguard --help
-...
+Local Microsoft Entra ID authentication emulator built on Azuniverse
+
 Usage: azguard [OPTIONS] <COMMAND>
 
 Commands:
