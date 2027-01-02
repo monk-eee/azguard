@@ -4,7 +4,7 @@
 
 **Repository:** `monk-eee/azguard`
 **License:** `MIT OR Apache-2.0`
-**Status:** Implemented through [`v0.4.0`](https://github.com/monk-eee/azguard/releases/tag/v0.4.0) (see the [changelog](../../CHANGELOG.md)). Section 5 keeps the original per-release plan and marks what isn't built. The MISE 2.7.0 runtime spike in section 3 passed 11/11 before [ADR-0001](../adr.d/0001-workspace-rs256-and-entra-v01-contract.md).
+**Status:** Implemented through [`v0.4.1`](https://github.com/monk-eee/azguard/releases/tag/v0.4.1) (see the [changelog](../../CHANGELOG.md)). Section 5 keeps the original per-release plan and marks what isn't built. The MISE 2.7.0 runtime spike in section 3 passed 11/11 before [ADR-0001](../adr.d/0001-workspace-rs256-and-entra-v01-contract.md).
 
 > Personal open-source project. Not affiliated with, endorsed by, or supported by Microsoft. "Azure", "Microsoft Entra ID", "MSAL", and "MISE" are used only to describe wire compatibility. **Never put production secrets, real tenant credentials, real client secrets, or production signing keys into Azguard.** Azguard issues synthetic local tokens signed by ephemeral or local-only RSA keys for development and testing.
 

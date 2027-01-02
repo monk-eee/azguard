@@ -68,6 +68,10 @@ class DocsTests(FixtureTests):
             "docs/adr.d/0001-first.md",
             "# ADR-0001\n\n- **Status:** Proposed\n\n## Context\n",
         )
+        # The audit reads the latest release from Git: v0.0.1, before HEAD.
+        self.git("init", "-q", "-b", "main")
+        self.commit("v0.0.1")
+        self.commit()
 
     def assert_error(self, fragment: str) -> None:
         errors = DOCS.audit(self.root)
@@ -164,6 +168,93 @@ class DocsTests(FixtureTests):
             "| [Second](0002-second.md) | Accepted |\n",
         )
         self.assertEqual(DOCS.audit(self.root), [])
+
+    def git(self, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+            check=True,
+            capture_output=True,
+        )
+
+    def commit(self, tag: str | None = None) -> None:
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
+        if tag:
+            self.git("tag", tag)
+
+    def write_manifest(self, store_pin: str = "=1.2.3") -> None:
+        # main is bumped to 0.9.1 before it is released; v0.9.0 is the latest release.
+        self.write(
+            "Cargo.toml",
+            '[workspace.package]\nversion = "0.9.1"\n\n[workspace.dependencies]\n'
+            'azuniverse-clock = { version = "=1.2.3", default-features = false }\n'
+            f'azuniverse-store = "{store_pin}"\n',
+        )
+
+    def test_release_versions_follow_the_latest_tag_and_pins_follow_the_manifest(self) -> None:
+        self.write_manifest()
+        self.write(
+            "docs/guide.md",
+            "Run `ghcr.io/monk-eee/azguard:0.9.0` on `azuniverse-*` `=1.2.3`.\n"
+            "Old `ghcr.io/monk-eee/azguard:0.8.0` and [v0.8.0]"
+            "(https://github.com/monk-eee/azguard/releases/tag/v0.8.0).\n"
+            "Built on `azuniverse-store` `=1.2.2`.\n"
+            "Unreleased `azguard-0.9.1-x86_64-unknown-linux-gnu.tar.gz`.\n",
+        )
+        self.write("CHANGELOG.md", "Shipped `ghcr.io/monk-eee/azguard:0.1.0` on `azuniverse =0.1.0`.\n")
+        self.commit("v0.8.0")
+        self.commit("v0.9.0")
+        self.commit()
+        self.assertEqual(
+            DOCS.audit(self.root),
+            [
+                "docs/guide.md:2: names Azguard 0.8.0; the latest release is v0.9.0",
+                "docs/guide.md:2: names Azguard 0.8.0; the latest release is v0.9.0",
+                "docs/guide.md:3: names Azuniverse 1.2.2; Cargo.toml pins =1.2.3",
+                "docs/guide.md:4: names Azguard 0.9.1; the latest release is v0.9.0",
+            ],
+        )
+
+    def test_the_latest_release_is_the_newest_tag_before_head(self) -> None:
+        self.commit("v0.9.0")
+        self.commit("v0.10.0")
+        self.assertEqual(DOCS.latest_release(self.root), "0.9.0")
+        self.commit("v0.10.1-rc.1")
+        self.git("checkout", "-q", "-b", "side")
+        self.commit("v9.9.9")
+        self.git("checkout", "-q", "main")
+        self.assertEqual(DOCS.latest_release(self.root), "0.10.0")
+
+    def test_without_release_tags_the_audit_fails(self) -> None:
+        self.git("tag", "-d", "v0.0.1")
+        self.assert_error(DOCS.NO_RELEASE_TAG)
+        result = self.run_script("audit-docs.py")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fetch-depth: 0", result.stderr)
+
+    def test_a_kept_version_needs_a_reason_and_must_still_be_named(self) -> None:
+        old = "ghcr.io/monk-eee/azguard:0.0.0"
+        self.write("docs/guide.md", f"Ran {old}. <!-- keep-version 0.0.0: a dated run -->\n")
+        self.assertEqual(DOCS.audit(self.root), [])
+        self.write(
+            "docs/guide.md",
+            f"Ran {old}. <!-- keep-version 0.0.0: -->\n"
+            "Ran it. <!-- keep-version 0.0.0: a dated run -->\n"
+            f"Ran {old}. <!-- keep-version 0.0.2: wrong version -->\n",
+        )
+        self.assertEqual(
+            DOCS.audit(self.root),
+            [
+                "docs/guide.md:1: keep-version 0.0.0 needs a reason after the colon",
+                "docs/guide.md:2: keep-version 0.0.0, but the line no longer names it; remove the marker",
+                "docs/guide.md:3: names Azguard 0.0.0; the latest release is v0.0.1",
+                "docs/guide.md:3: keep-version 0.0.2, but the line no longer names it; remove the marker",
+            ],
+        )
+
+    def test_mixed_platform_pins_fail(self) -> None:
+        self.write_manifest(store_pin="=1.2.2")
+        self.assert_error("Cargo.toml: azuniverse-* pins differ (1.2.2, 1.2.3)")
 
 
 class SizeTests(FixtureTests):
