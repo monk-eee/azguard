@@ -4,6 +4,8 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-02
+
 **Upgrading from 0.4.1:** if a published container port or proxy puts Azguard behind a port
 other than the one it listens on, and clients call the `--graph-shim` routes with a token for
 Azguard's own address, start Azguard with `--public-url` set to the outside address. Graph
@@ -27,6 +29,13 @@ routes no longer take that address from the `Host` header alone (#32).
   (#43). It also pins `Microsoft.Bcl.Cryptography` 10.0.16, because SqlClient 8.0.0 brings
   in 10.0.15, which has GHSA-jhxf-6qff-p2jg. All 30 lab checks pass against the real
   engine ([ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md#results)).
+- The minimum supported Rust version and the pinned toolchain are now 1.101.0, and the
+  container image is built with it.
+- For crate users: `AuthCodeOutcome` and `DevicePollOutcome` have a new `Revoked`
+  variant, and `GuardStore::revocation_not_before` takes an `Issued` (issue time and
+  revocation number, from `Issued::of_token(iat, rh)`) instead of `iat`.
+- For crate users: `HttpState` has a new `own_address` field, built with
+  `http_guard::OwnAddress::new(tls, port)`.
 
 ### Fixed
 
@@ -49,16 +58,6 @@ routes no longer take that address from the `Host` header alone (#32).
   container or Compose service name counts on the port Azguard listens on. Behind a published
   port that differs from Azguard's, pass `--public-url` with the outside address
   ([#32](https://github.com/monk-eee/azguard/issues/32)).
-
-### Changed
-
-- The minimum supported Rust version and the pinned toolchain are now 1.101.0, and the
-  container image is built with it.
-- For crate users: `AuthCodeOutcome` and `DevicePollOutcome` have a new `Revoked`
-  variant, and `GuardStore::revocation_not_before` takes an `Issued` (issue time and
-  revocation number, from `Issued::of_token(iat, rh)`) instead of `iat`.
-- For crate users: `HttpState` has a new `own_address` field, built with
-  `http_guard::OwnAddress::new(tls, port)`.
 
 ## [0.4.1] - 2027-01-02
 
