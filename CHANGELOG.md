@@ -4,8 +4,32 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+**Upgrading from 0.4.1:** if a published container port or proxy puts Azguard behind a port
+other than the one it listens on, and clients call the `--graph-shim` routes with a token for
+Azguard's own address, start Azguard with `--public-url` set to the outside address. Graph
+routes no longer take that address from the `Host` header alone (#32).
+
+### Added
+
+- A release preview's container image test also checks that the image runs as
+  `65532:65532`, that Docker reports it healthy, that OpenID discovery answers with the
+  issuer for the address used, and that a host name Azguard doesn't know gets `403` on
+  both ports.
+
 ### Fixed
 
+- **Revoking a person or app stops everything from the same second that came before it
+  (#36).** An access token, sign-in code or approved device code issued earlier in the
+  second of the revocation kept working until it expired: on `/v1.0/me`,
+  `/oidc/userinfo`, `/admin/tokens/verify`, as an on-behalf-of assertion, and at the token
+  endpoint. Each now carries the number of the newest revocation when it was issued, in
+  the access token's `rh` claim (`0.AZGUARD.<number>`) or in the store (migration 6), and
+  a revocation stops what carries a smaller number
+  ([ADR-0008](docs/adr.d/0008-order-revocations-within-a-second.md)). Signing in again in
+  the same second still works, so tests under a frozen `--test-clock` can revoke and sign
+  in again. A revoked code is used up and answers `interaction_required`
+  (`AADSTS50076`). A token without a number, such as one from an older Azguard, counts as
+  issued before every revocation from its second.
 - `--graph-shim` routes decide Azguard's own address from its configuration and the port it
   listens on, not from the `Host` header alone. A token for `http://localhost:10020` is now
   refused on an Azguard listening on another port, whatever `Host` says. Names in
@@ -16,6 +40,11 @@ All notable changes to Azguard are documented in this file.
 
 ### Changed
 
+- The minimum supported Rust version and the pinned toolchain are now 1.101.0, and the
+  container image is built with it.
+- For crate users: `AuthCodeOutcome` and `DevicePollOutcome` have a new `Revoked`
+  variant, and `GuardStore::revocation_not_before` takes an `Issued` (issue time and
+  revocation number, from `Issued::of_token(iat, rh)`) instead of `iat`.
 - For crate users: `HttpState` has a new `own_address` field, built with
   `http_guard::OwnAddress::new(tls, port)`.
 
@@ -40,10 +69,6 @@ both.
   build on every system the Rust checks run on, with Azuniverse's shared `replay-docs.py` and
   a new [replay.toml](replay.toml); see
   [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
-- A release preview's container image test also checks that the image runs as
-  `65532:65532`, that Docker reports it healthy, that OpenID discovery answers with the
-  issuer for the address used, and that a host name Azguard doesn't know gets `403` on
-  both ports.
 
 ### Fixed
 
@@ -66,24 +91,6 @@ both.
 - `azguard --help` starts with Azguard's own description instead of the description of
   Azuniverse's shared runtime flags ("Flags shared by every product…"); `azguard -h` was
   already right. The README's replayed `azguard --help` block now checks that description.
-- **Revoking a person or app stops everything from the same second that came before it
-  (#36).** An access token, sign-in code or approved device code issued earlier in the
-  second of the revocation kept working until it expired: on `/v1.0/me`,
-  `/oidc/userinfo`, `/admin/tokens/verify`, as an on-behalf-of assertion, and at the token
-  endpoint. Each now carries the number of the newest revocation when it was issued, in
-  the access token's `rh` claim (`0.AZGUARD.<number>`) or in the store (migration 6), and
-  a revocation stops what carries a smaller number
-  ([ADR-0008](docs/adr.d/0008-order-revocations-within-a-second.md)). Signing in again in
-  the same second still works, so tests under a frozen `--test-clock` can revoke and sign
-  in again. A revoked code is used up and answers `interaction_required`
-  (`AADSTS50076`). A token without a number, such as one from an older Azguard, counts as
-  issued before every revocation from its second.
-
-### Changed
-
-- For crate users: `AuthCodeOutcome` and `DevicePollOutcome` have a new `Revoked`
-  variant, and `GuardStore::revocation_not_before` takes an `Issued` (issue time and
-  revocation number, from `Issued::of_token(iat, rh)`) instead of `iat`.
 
 ## [0.4.0] - 2026-12-31
 
