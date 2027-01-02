@@ -22,7 +22,9 @@ routes no longer take that address from the `Host` header alone (#32).
   adds `Microsoft.Data.SqlClient.Extensions.Azure` 8.0.0. Since SqlClient 7.0, the
   `Active Directory Managed Identity`, `Active Directory Default` and
   `Active Directory Service Principal` sign-in methods the lab uses are in that package
-  (#43).
+  (#43). It also pins `Microsoft.Bcl.Cryptography` 10.0.16, because SqlClient 8.0.0 brings
+  in 10.0.15, which has GHSA-jhxf-6qff-p2jg. All 30 lab checks pass against the real
+  engine ([ADR-0005](docs/adr.d/0005-azure-sql-sign-in.md#results)).
 
 ### Fixed
 
