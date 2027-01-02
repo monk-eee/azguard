@@ -26,7 +26,7 @@ key management, persistence schemas, or authentication boundaries.
   `panic!()` or `todo!()` on normal execution paths.
 - Boot `azguard` with `azuniverse_runtime::boot::block_on_with` (`arty`
   across all cores, 1-thread passive Tokio reactor, `MonitorPolicy::disabled()`
-  by default) and serve HTTP/HTTPS with `azuniverse_runtime::serve_arty`.
+  by default) and serve HTTP/HTTPS with `azuniverse_runtime::serve_arty_guarded`.
   Never spawn listeners on `axum::serve`.
 - Use constant-time RS256 signing/verification via `ring::signature::RsaKeyPair`
   and constant-time comparison for client secrets and managed-identity headers.
@@ -59,7 +59,8 @@ cargo deny --all-features --locked check
 uv run scripts/audit-docs.py
 uv run scripts/audit-file-size.py
 uv run scripts/audit-packages.py
-uv run scripts/test_audits.py
+uv run python -m unittest discover -s scripts -p "test_*.py"
+uv run python -m unittest discover -s packaging -p "test_*.py"
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for DCO sign-off and PR checklists.
