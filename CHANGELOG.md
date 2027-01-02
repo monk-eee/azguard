@@ -25,6 +25,10 @@ both.
   build on every system the Rust checks run on, with Azuniverse's shared `replay-docs.py` and
   a new [replay.toml](replay.toml); see
   [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
+- A release preview's container image test also checks that the image runs as
+  `65532:65532`, that Docker reports it healthy, that OpenID discovery answers with the
+  issuer for the address used, and that a host name Azguard doesn't know gets `403` on
+  both ports.
 
 ### Fixed
 
