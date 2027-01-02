@@ -201,7 +201,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq skopeo
           skopeo --override-arch "$ARCH" copy oci-archive:azguard.oci.tar docker-daemon:azguard:candidate
-          test "$(docker image inspect --format '{{.Architecture}}' azguard:candidate)" = "$ARCH"
+          test "$(docker image inspect --format '{{.Architecture}} {{.Config.User}}' azguard:candidate)" = "$ARCH 65532:65532"
           test "$(docker run --rm --network none azguard:candidate --version)" = "azguard $RELEASE_VERSION"
       - name: Get a managed identity token, started as the README says
         run: |
@@ -222,7 +222,19 @@ jobs:
             --mount "type=bind,source=$token_file,target=/run/azguard-admin-token,readonly" \
             --env AZGUARD_ADMIN_TOKEN_FILE=/run/azguard-admin-token azguard:candidate
           get http://127.0.0.1:10051/readyz
-          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:10051/status)" = 401
+          for _ in $(seq 60); do
+            health=$(docker inspect --format '{{.State.Health.Status}}' azguard)
+            [ "$health" != starting ] && break
+            sleep 1
+          done
+          test "$health" = healthy
+          code() { curl --silent --output /dev/null --write-out '%{http_code}' "$@"; }
+          test "$(code http://127.0.0.1:10051/status)" = 401
+          # Azguard builds its issuer from Host, so it refuses a name it doesn't know on both ports.
+          test "$(code --header 'Host: other.example:10050' http://127.0.0.1:10050/common/v2.0/.well-known/openid-configuration)" = 403
+          test "$(code --header 'Host: other.example:10051' http://127.0.0.1:10051/status)" = 403
+          get http://127.0.0.1:10050/common/v2.0/.well-known/openid-configuration \
+            | jq --exit-status '.issuer | startswith("http://127.0.0.1:10050/")'
           get --header "Authorization: Bearer $(cat "$token_file")" http://127.0.0.1:10051/status | jq --exit-status '.ready == true'
           get --header "Authorization: Bearer $(cat "$token_file")" --header 'Content-Type: application/json' \
             --data '{"audience":"api://smoke"}' http://127.0.0.1:10051/admin/tokens/mint | jq --exit-status '.aud == "api://smoke"'

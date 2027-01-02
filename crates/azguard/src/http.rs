@@ -21,6 +21,7 @@ use crate::login_ui::{
     authorize_get, authorize_post, device_page_get, device_page_post, logout_get,
 };
 use crate::store::{ApplicationRecord, GuardStore, TenantRecord};
+use crate::store_enterprise::Issued;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, State};
@@ -634,15 +635,10 @@ async fn handle_token(
     let (aud, token_version) = resource_token_shape(&requested, aud, token_version);
 
     let base = resolve_base_url(&state, &headers);
-    let claims = build_app_claims(
-        &base,
-        &tenant,
-        &caller,
-        aud,
-        token_version,
-        roles,
-        now_secs(state.clock.as_ref()),
-    );
+    let Ok(issued) = state.store.issued_now().await else {
+        return internal_error();
+    };
+    let claims = build_app_claims(&base, &tenant, &caller, aud, token_version, roles, issued);
     let Ok(Some(signing_key)) = state.store.signing_key_until(claims.exp).await else {
         return internal_error();
     };
@@ -710,8 +706,9 @@ fn build_app_claims(
     aud: String,
     version: TokenVersion,
     roles: Vec<String>,
-    now: i64,
+    issued: Issued,
 ) -> EntraClaims {
+    let now = issued.at_secs;
     let mut claims = EntraClaims {
         aud,
         iss: token_issuer(base_url, &tenant.tenant_id, version),
@@ -737,7 +734,7 @@ fn build_app_claims(
         claim_sources: std::collections::BTreeMap::new(),
         xms_cc: Vec::new(),
         uti: Uuid::new_v4().simple().to_string(),
-        rh: "0.AZGUARD".to_owned(),
+        rh: issued.rh(),
     };
     fit_claims_to_version(&mut claims, version);
     claims

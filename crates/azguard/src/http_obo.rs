@@ -6,6 +6,7 @@ use crate::http::{
     resolve_base_url, resource_token_shape, token_issuer,
 };
 use crate::store::TenantRecord;
+use crate::store_enterprise::Issued;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
 use azguard_oidc::claims::{
@@ -159,6 +160,10 @@ pub async fn handle_obo_grant(
         );
     }
 
+    // Read before the check, so that a revocation after the check stops the new token too.
+    let Ok(issued) = state.store.issued_now().await else {
+        return internal_error();
+    };
     if let Ok(Some(_nbf)) = state
         .store
         .revocation_not_before(
@@ -166,7 +171,7 @@ pub async fn handle_obo_grant(
             &user_claims.oid,
             user_claims.azp.as_deref().or(user_claims.appid.as_deref()),
             &user_claims.uti,
-            user_claims.iat,
+            Issued::of_token(user_claims.iat, &user_claims.rh),
         )
         .await
     {
@@ -243,9 +248,9 @@ pub async fn handle_obo_grant(
     let mut downstream_claims = EntraClaims {
         aud,
         iss,
-        iat: now,
-        nbf: now,
-        exp: now + tenant.access_token_ttl_secs,
+        iat: issued.at_secs,
+        nbf: issued.at_secs,
+        exp: issued.at_secs + tenant.access_token_ttl_secs,
         tid: tenant.tenant_id.clone(),
         oid: user_claims.oid.clone(),
         sub: user_claims.sub.clone(),
@@ -265,7 +270,7 @@ pub async fn handle_obo_grant(
         claim_sources: BTreeMap::new(),
         xms_cc: vec!["CP1".to_owned()],
         uti: Uuid::new_v4().simple().to_string(),
-        rh: "0.AZGUARD".to_owned(),
+        rh: issued.rh(),
     };
     fit_claims_to_version(&mut downstream_claims, version);
 

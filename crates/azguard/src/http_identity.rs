@@ -6,6 +6,7 @@ use crate::http::{
     HttpState, fit_claims_to_version, internal_error, json_response, now_iso, now_secs,
     resolve_base_url, resource_token_shape, token_issuer,
 };
+use crate::store_enterprise::Issued;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
@@ -73,7 +74,7 @@ pub(crate) async fn authenticate_token(
             &claims.oid,
             claims.azp.as_deref().or(claims.appid.as_deref()),
             &claims.uti,
-            claims.iat,
+            Issued::of_token(claims.iat, &claims.rh),
         )
         .await
     {
@@ -380,7 +381,10 @@ pub async fn managed_identity_token(
         }
     }
 
-    let now = now_secs(state.clock.as_ref());
+    let Ok(issued) = state.store.issued_now().await else {
+        return internal_error();
+    };
+    let now = issued.at_secs;
     let exp = now + tenant.access_token_ttl_secs;
     let base = resolve_base_url(&state, &headers);
     let mut claims = EntraClaims {
@@ -408,7 +412,7 @@ pub async fn managed_identity_token(
         claim_sources: std::collections::BTreeMap::new(),
         xms_cc: Vec::new(),
         uti: Uuid::new_v4().simple().to_string(),
-        rh: "0.AZGUARD".to_owned(),
+        rh: issued.rh(),
     };
     fit_claims_to_version(&mut claims, version);
     let Ok(Some(signing_key)) = state.store.signing_key_until(exp).await else {
