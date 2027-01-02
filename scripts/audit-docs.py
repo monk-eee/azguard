@@ -4,7 +4,8 @@
 # ///
 """Audit local Markdown links, anchors and architecture decision records, that the
 Azguard versions docs name are the latest published release (the newest ``vX.Y.Z``
-Git tag before ``HEAD``), and that ``=X.Y.Z`` Azuniverse pins match ``Cargo.toml``.
+Git tag before ``HEAD``) or the release ``Cargo.toml`` prepares, and that ``=X.Y.Z``
+Azuniverse pins match ``Cargo.toml``.
 A line keeps an older version on purpose with ``<!-- keep-version X.Y.Z: why -->``.
 
 Adapted from Azuifer's scripts/audit-docs.py at revision 1cfb1c0.
@@ -189,6 +190,9 @@ def check_adrs(root: Path) -> list[str]:
 SEMVER = r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"
 RELEASE_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")
 KEEP_VERSION_RE = re.compile(r"<!--\s*keep-version\s+v?" + SEMVER + r"\s*:\s*(.*?)\s*-->")
+WORKSPACE_VERSION_RE = re.compile(
+    r"^\[workspace\.package\][^\[]*?^version\s*=\s*\"(\d+\.\d+\.\d+)\"", re.M | re.S
+)
 NO_RELEASE_TAG = "no vX.Y.Z release tag is reachable from HEAD; fetch the tags (fetch-depth: 0 in CI)"
 PLATFORM_PIN_RE = re.compile(
     r"^azuniverse-[\w-]+\s*=\s*(?:\{[^}\n]*?\bversion\s*=\s*)?\"=([^\"]+)\"", re.M
@@ -243,11 +247,12 @@ def latest_release(root: Path) -> str | None:
 
 
 class VersionRule(NamedTuple):
-    """Versions ``patterns`` find on a line that ``applies`` must be ``current``, from ``source``."""
+    """Versions ``patterns`` find on a line that ``applies`` must be one of ``allowed``, which
+    ``source`` explains."""
 
     subject: str
     patterns: tuple[re.Pattern[str], ...]
-    current: str
+    allowed: tuple[str, ...]
     source: str
     applies: Callable[[str], bool] = lambda line: True
 
@@ -281,7 +286,7 @@ def check_version_mentions(
                     if version in kept:
                         continue
                     named.add((rule.subject, version))
-                    if version != rule.current:
+                    if version not in rule.allowed:
                         errors.append(f"{label}:{number}: names {rule.subject} {version}; {rule.source}")
         for version in sorted(kept - found):
             errors.append(
@@ -290,20 +295,29 @@ def check_version_mentions(
     return errors, named
 
 
+def release_rule(subject: str, released: str | None, prepared: str | None) -> VersionRule:
+    """Docs may name the latest release, or the one the workspace prepares: a release PR moves
+    ``Cargo.toml`` and the docs together, and the tag is pushed on that commit."""
+    allowed = tuple(dict.fromkeys(v for v in (released, prepared) if v))
+    reasons = [f"the latest release is v{released}"] if released else []
+    if prepared and prepared != released:
+        reasons.append(f"Cargo.toml prepares {prepared}")
+    source = " and ".join(reasons) or "there is no release to name"
+    return VersionRule(subject, PRODUCT_VERSION_RES, allowed, source)
+
+
 def check_release_versions(root: Path) -> list[str]:
-    """Azguard versions in docs name the latest published release (a Git tag), not the
-    version on ``main``, and ``=X.Y.Z`` Azuniverse pins match ``Cargo.toml``."""
+    """Azguard versions in docs name the latest published release (a Git tag) or the release
+    ``Cargo.toml`` prepares, and ``=X.Y.Z`` Azuniverse pins match ``Cargo.toml``."""
     errors: list[str] = []
-    rules: list[VersionRule] = []
     released = latest_release(root)
     if released is None:
         errors.append(NO_RELEASE_TAG)
-    else:
-        rules.append(
-            VersionRule("Azguard", PRODUCT_VERSION_RES, released, f"the latest release is v{released}")
-        )
     manifest = root / "Cargo.toml"
-    pins = set(PLATFORM_PIN_RE.findall(read_text(manifest))) if manifest.is_file() else set()
+    text = read_text(manifest) if manifest.is_file() else ""
+    prepared = WORKSPACE_VERSION_RE.search(text)
+    rules = [release_rule("Azguard", released, prepared[1] if prepared else None)]
+    pins = set(PLATFORM_PIN_RE.findall(text))
     if len(pins) > 1:
         errors.append(f"Cargo.toml: azuniverse-* pins differ ({', '.join(sorted(pins))})")
     elif pins:
@@ -312,7 +326,7 @@ def check_release_versions(root: Path) -> list[str]:
             VersionRule(
                 "Azuniverse",
                 (PLATFORM_PIN_DOC_RE,),
-                pin,
+                (pin,),
                 f"Cargo.toml pins ={pin}",
                 lambda line: "azuniverse" in line.lower(),
             )

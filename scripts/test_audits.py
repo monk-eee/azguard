@@ -191,7 +191,7 @@ class DocsTests(FixtureTests):
             f'azuniverse-store = "{store_pin}"\n',
         )
 
-    def test_release_versions_follow_the_latest_tag_and_pins_follow_the_manifest(self) -> None:
+    def test_docs_name_the_latest_tag_or_the_prepared_version(self) -> None:
         self.write_manifest()
         self.write(
             "docs/guide.md",
@@ -199,21 +199,34 @@ class DocsTests(FixtureTests):
             "Old `ghcr.io/monk-eee/azguard:0.8.0` and [v0.8.0]"
             "(https://github.com/monk-eee/azguard/releases/tag/v0.8.0).\n"
             "Built on `azuniverse-store` `=1.2.2`.\n"
-            "Unreleased `azguard-0.9.1-x86_64-unknown-linux-gnu.tar.gz`.\n",
+            "Prepared `azguard-0.9.1-x86_64-unknown-linux-gnu.tar.gz`.\n"
+            "Too new `ghcr.io/monk-eee/azguard:0.9.2`.\n",
         )
         self.write("CHANGELOG.md", "Shipped `ghcr.io/monk-eee/azguard:0.1.0` on `azuniverse =0.1.0`.\n")
         self.commit("v0.8.0")
         self.commit("v0.9.0")
         self.commit()
+        allowed = "the latest release is v0.9.0 and Cargo.toml prepares 0.9.1"
         self.assertEqual(
             DOCS.audit(self.root),
             [
-                "docs/guide.md:2: names Azguard 0.8.0; the latest release is v0.9.0",
-                "docs/guide.md:2: names Azguard 0.8.0; the latest release is v0.9.0",
+                f"docs/guide.md:2: names Azguard 0.8.0; {allowed}",
+                f"docs/guide.md:2: names Azguard 0.8.0; {allowed}",
                 "docs/guide.md:3: names Azuniverse 1.2.2; Cargo.toml pins =1.2.3",
-                "docs/guide.md:4: names Azguard 0.9.1; the latest release is v0.9.0",
+                f"docs/guide.md:5: names Azguard 0.9.2; {allowed}",
             ],
         )
+
+    def test_a_release_pr_moves_the_docs_with_the_manifest_and_stays_valid_once_tagged(self) -> None:
+        self.write_manifest()
+        self.write("docs/guide.md", "Run `ghcr.io/monk-eee/azguard:0.9.1`.\n")
+        self.commit("v0.9.0")
+        self.commit()
+        self.assertEqual(DOCS.audit(self.root), [])
+        self.git("tag", "v0.9.1")
+        self.assertEqual(DOCS.audit(self.root), [])
+        self.commit()
+        self.assertEqual(DOCS.audit(self.root), [])
 
     def test_the_latest_release_is_the_newest_tag_before_head(self) -> None:
         self.commit("v0.9.0")
