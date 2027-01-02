@@ -86,6 +86,14 @@ pull request.
    [`monk-eee/homebrew-tap`](https://github.com/monk-eee/homebrew-tap) that replaces
    `Formula/azguard.rb` with the release's `azguard.rb` asset. The Release workflow
    generates that formula from the release's `SHA256SUMS` but doesn't push it to the tap.
+6. Open a pull request that moves the docs to the new release.
+   [audit-docs.py](scripts/audit-docs.py) compares image tags, release links and archive
+   names with the newest `vX.Y.Z` tag before the checked commit, not with `Cargo.toml`, so
+   it fails on `main` from the moment the tag is pushed until this pull request merges. It
+   reads the tags from Git: CI checks out with `fetch-depth: 0`. A line that names an older
+   release on purpose, such as dated test evidence, ends with
+   `<!-- keep-version X.Y.Z: why -->`; the audit fails if the reason is missing or once the
+   line stops naming that version.
 
 `azguard.exe` carries a Windows version resource, which code signing and Windows security
 tools read. The [build script](crates/azguard/build.rs) embeds it for Windows targets only,
