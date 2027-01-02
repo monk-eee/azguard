@@ -2,7 +2,8 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Audit local Markdown links, anchors and architecture decision records.
+"""Audit local Markdown links, anchors, architecture decision records, and the
+Azguard versions and ``=X.Y.Z`` Azuniverse pins that docs repeat from ``Cargo.toml``.
 
 Adapted from Azuifer's scripts/audit-docs.py at revision 1cfb1c0.
 Copyright (c) 2026 Azuifer contributors and Azuniverse contributors.
@@ -180,9 +181,67 @@ def check_adrs(root: Path) -> list[str]:
     return errors
 
 
+SEMVER = r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"
+WORKSPACE_VERSION_RE = re.compile(
+    r"^\[workspace\.package\][^\[]*?^version\s*=\s*\"([^\"]+)\"", re.M | re.S
+)
+PLATFORM_PIN_RE = re.compile(
+    r"^azuniverse-[\w-]+\s*=\s*(?:\{[^}\n]*?\bversion\s*=\s*)?\"=([^\"]+)\"", re.M
+)
+PRODUCT_VERSION_RES = (
+    re.compile(r"ghcr\.io/monk-eee/azguard:" + SEMVER),
+    re.compile(r"monk-eee/azguard/releases/tag/v" + SEMVER),
+    re.compile(r"monk-eee/azguard/releases/download/v" + SEMVER),
+    re.compile(r"\bazguard-" + SEMVER + r"-[a-z0-9_]"),
+)
+PLATFORM_PIN_DOC_RE = re.compile(r"(?<![\w.=-])=\"?" + SEMVER)
+
+
+def history_file(label: str) -> bool:
+    """Release history and decision records keep the versions they were written for."""
+    return label == "CHANGELOG.md" or bool(
+        label.startswith("docs/adr.d/") and ADR_FILE_RE.match(label.rsplit("/", 1)[-1])
+    )
+
+
+def check_release_versions(root: Path) -> list[str]:
+    """Check versions and Azuniverse pins in docs against the workspace manifest."""
+    manifest = root / "Cargo.toml"
+    if not manifest.is_file():
+        return []
+    text = read_text(manifest)
+    version_match = WORKSPACE_VERSION_RE.search(text)
+    if version_match is None:
+        return ["Cargo.toml: missing [workspace.package] version"]
+    version = version_match.group(1)
+    pins = set(PLATFORM_PIN_RE.findall(text))
+    errors: list[str] = []
+    if len(pins) > 1:
+        errors.append(f"Cargo.toml: azuniverse-* pins differ ({', '.join(sorted(pins))})")
+    pin = next(iter(pins)) if len(pins) == 1 else None
+    for source in markdown_files(root):
+        label = source.relative_to(root).as_posix()
+        if history_file(label):
+            continue
+        for number, line in enumerate(read_text(source).splitlines(), start=1):
+            for pattern in PRODUCT_VERSION_RES:
+                for found in pattern.findall(line):
+                    if found != version:
+                        errors.append(
+                            f"{label}:{number}: names Azguard {found}; Cargo.toml is {version}"
+                        )
+            if pin is not None and "azuniverse" in line.lower():
+                for found in PLATFORM_PIN_DOC_RE.findall(line):
+                    if found != pin:
+                        errors.append(
+                            f"{label}:{number}: pins Azuniverse ={found}; Cargo.toml pins ={pin}"
+                        )
+    return errors
+
+
 def audit(root: Path) -> list[str]:
     root = root.resolve()
-    return check_links(root) + check_adrs(root)
+    return check_links(root) + check_adrs(root) + check_release_versions(root)
 
 
 def main() -> int:
@@ -197,7 +256,7 @@ def main() -> int:
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print("docs ok: local links, anchors and ADR index/status")
+    print("docs ok: local links, anchors, ADR index/status, release versions and platform pins")
     return 0
 
 

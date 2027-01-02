@@ -165,6 +165,37 @@ class DocsTests(FixtureTests):
         )
         self.assertEqual(DOCS.audit(self.root), [])
 
+    def write_manifest(self, store_pin: str = "=1.2.3") -> None:
+        self.write(
+            "Cargo.toml",
+            '[workspace.package]\nversion = "0.9.0"\n\n[workspace.dependencies]\n'
+            'azuniverse-clock = { version = "=1.2.3", default-features = false }\n'
+            f'azuniverse-store = "{store_pin}"\n',
+        )
+
+    def test_release_versions_and_platform_pins_match_manifest(self) -> None:
+        self.write_manifest()
+        self.write(
+            "docs/guide.md",
+            "Run `ghcr.io/monk-eee/azguard:0.9.0` on `azuniverse-*` `=1.2.3`.\n"
+            "Old `ghcr.io/monk-eee/azguard:0.8.0` and [v0.8.0]"
+            "(https://github.com/monk-eee/azguard/releases/tag/v0.8.0).\n"
+            "Built on `azuniverse-store` `=1.2.2`.\n",
+        )
+        self.write("CHANGELOG.md", "Shipped `ghcr.io/monk-eee/azguard:0.1.0` on `azuniverse =0.1.0`.\n")
+        self.assertEqual(
+            DOCS.audit(self.root),
+            [
+                "docs/guide.md:2: names Azguard 0.8.0; Cargo.toml is 0.9.0",
+                "docs/guide.md:2: names Azguard 0.8.0; Cargo.toml is 0.9.0",
+                "docs/guide.md:3: pins Azuniverse =1.2.2; Cargo.toml pins =1.2.3",
+            ],
+        )
+
+    def test_mixed_platform_pins_fail(self) -> None:
+        self.write_manifest(store_pin="=1.2.2")
+        self.assert_error("Cargo.toml: azuniverse-* pins differ (1.2.2, 1.2.3)")
+
 
 class SizeTests(FixtureTests):
     def test_exact_watch_and_hard_thresholds(self) -> None:
