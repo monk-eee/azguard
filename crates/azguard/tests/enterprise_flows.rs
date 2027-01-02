@@ -9,7 +9,7 @@ use azguard::seed::apply_seed_str;
 use azguard::{RunningServer, ServerOptions, start_server};
 use azguard_oidc::claims::verify_rs256_jwt;
 use azguard_oidc::keys::JwksDocument;
-use azguard_oidc::oauth::{OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse};
+use azguard_oidc::oauth::{DEVICE_CODE_GRANT_TYPE, OAuthErrorBody, OBO_GRANT_TYPE, TokenResponse};
 use azuniverse_clock::{Clock, TestClock};
 use azuniverse_runtime::RuntimeArgs;
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
@@ -169,7 +169,8 @@ async fn http_raw(
 const MIDDLE_TIER_SCOPE: &str = "api://4b747966-149a-46f6-9002-10d31530f106/access_as_user";
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/User.Read";
 
-async fn acquire_user_token(http_addr: SocketAddr, api_scope: &str) -> TokenResponse {
+/// Signs Alice in silently and returns the authorization code.
+async fn authorize_code(http_addr: SocketAddr, api_scope: &str) -> String {
     let tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
     let spa_id = "55555555-5555-4555-8555-555555555555";
     let auth_path = format!(
@@ -185,13 +186,19 @@ async fn acquire_user_token(http_addr: SocketAddr, api_scope: &str) -> TokenResp
                 .then(|| v.trim().to_owned())
         })
         .expect("location");
-    let code = loc
-        .split("code=")
+    loc.split("code=")
         .nth(1)
         .expect("code")
         .split('&')
         .next()
-        .expect("val");
+        .expect("val")
+        .to_owned()
+}
+
+async fn acquire_user_token(http_addr: SocketAddr, api_scope: &str) -> TokenResponse {
+    let tid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+    let spa_id = "55555555-5555-4555-8555-555555555555";
+    let code = authorize_code(http_addr, api_scope).await;
     let form = format!(
         "grant_type=authorization_code&client_id={spa_id}&code={code}&redirect_uri=http://127.0.0.1:3000/callback"
     );
@@ -428,6 +435,123 @@ fn group_overage_graph_shim_and_cae_revocation() {
         )
         .await;
         assert_eq!(status, 200);
+
+        srv.stop().await;
+    });
+}
+
+async fn post_token(addr: SocketAddr, form: &str) -> (u16, String) {
+    let (status, _, body) = http_raw(
+        addr,
+        "POST",
+        "/72f988bf-86f1-41af-91ab-2d7cd011db47/oauth2/v2.0/token",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        form.as_bytes(),
+    )
+    .await;
+    (status, body)
+}
+
+async fn get_with_token(addr: SocketAddr, path: &str, token: &str) -> (u16, String) {
+    let auth = format!("Bearer {token}");
+    let (status, head, _) = http_raw(addr, "GET", path, &[("Authorization", &auth)], b"").await;
+    (status, head)
+}
+
+fn obo_form(assertion: &str) -> String {
+    format!(
+        "grant_type={OBO_GRANT_TYPE}&requested_token_use=on_behalf_of&client_id=4b747966-149a-46f6-9002-10d31530f106&client_secret=middle-tier-secret&assertion={assertion}&scope=99999999-9999-4999-8999-999999999999/data.read"
+    )
+}
+
+#[test]
+fn a_revocation_stops_tokens_and_codes_from_the_same_second_but_not_new_ones() {
+    boot_test(async {
+        // The clock never moves, so everything below happens in the same second.
+        let (srv, _clock) = start_enterprise_server(1_765_000_000).await;
+        let addr = srv.http_addr;
+        let spa_id = "55555555-5555-4555-8555-555555555555";
+        let alice = "33333333-3333-4333-8333-333333333333";
+
+        let graph = acquire_user_token(addr, GRAPH_SCOPE).await.access_token;
+        let middle_tier = acquire_user_token(addr, MIDDLE_TIER_SCOPE)
+            .await
+            .access_token;
+        let code = authorize_code(addr, GRAPH_SCOPE).await;
+        let device = srv
+            .store
+            .create_device_code("72f988bf-86f1-41af-91ab-2d7cd011db47", spa_id, GRAPH_SCOPE)
+            .await
+            .expect("device code");
+        assert!(
+            srv.store
+                .resolve_device_code(&device.user_code, Some(alice))
+                .await
+                .expect("approve")
+        );
+        assert_eq!(get_with_token(addr, "/v1.0/me", &graph).await.0, 200);
+
+        let revoke_body = serde_json::to_vec(&json!({
+            "tenant": "contoso-local",
+            "subject_kind": "oid",
+            "subject_id": alice,
+        }))
+        .expect("json");
+        let (status, _, _) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/revoke",
+            &[("Content-Type", "application/json")],
+            &revoke_body,
+        )
+        .await;
+        assert_eq!(status, 201);
+
+        let (status, head) = get_with_token(addr, "/v1.0/me", &graph).await;
+        assert_eq!(status, 401);
+        assert!(head.contains("insufficient_claims"), "head={head}");
+        assert_eq!(get_with_token(addr, "/oidc/userinfo", &graph).await.0, 401);
+        let (status, body) = post_token(addr, &obo_form(&middle_tier)).await;
+        assert_eq!(status, 400, "obo={body}");
+        let err: OAuthErrorBody = serde_json::from_str(&body).expect("err");
+        assert_eq!(err.error_codes, vec![50_076]);
+
+        let verify_body = serde_json::to_vec(&json!({ "token": graph })).expect("json");
+        let (status, _, verified) = http_raw(
+            srv.admin_addr,
+            "POST",
+            "/admin/tokens/verify",
+            &[("Content-Type", "application/json")],
+            &verify_body,
+        )
+        .await;
+        assert_eq!(status, 200);
+        let verified: serde_json::Value = serde_json::from_str(&verified).expect("verify json");
+        assert_eq!(verified["revoked"], true, "verify={verified}");
+
+        let redeem = format!(
+            "grant_type=authorization_code&client_id={spa_id}&code={code}&redirect_uri=http://127.0.0.1:3000/callback"
+        );
+        let poll = format!(
+            "grant_type={DEVICE_CODE_GRANT_TYPE}&client_id={spa_id}&device_code={}",
+            device.device_code
+        );
+        for form in [redeem, poll] {
+            let (status, body) = post_token(addr, &form).await;
+            assert_eq!(status, 400, "body={body}");
+            let err: OAuthErrorBody = serde_json::from_str(&body).expect("err");
+            assert_eq!(err.error, "interaction_required", "body={body}");
+        }
+
+        // Signing in again in the same second works.
+        let fresh = acquire_user_token(addr, GRAPH_SCOPE).await.access_token;
+        assert_eq!(get_with_token(addr, "/v1.0/me", &fresh).await.0, 200);
+        assert_eq!(get_with_token(addr, "/oidc/userinfo", &fresh).await.0, 200);
+        let fresh_middle_tier = acquire_user_token(addr, MIDDLE_TIER_SCOPE)
+            .await
+            .access_token;
+        let (status, body) = post_token(addr, &obo_form(&fresh_middle_tier)).await;
+        assert_eq!(status, 200, "obo={body}");
 
         srv.stop().await;
     });

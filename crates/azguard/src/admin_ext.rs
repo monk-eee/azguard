@@ -8,7 +8,7 @@
 use crate::admin_directory::admin_directory_router;
 use crate::http::{fit_claims_to_version, resource_token_shape};
 use crate::store::GuardStore;
-use crate::store_enterprise::RevocationSubject;
+use crate::store_enterprise::{Issued, RevocationSubject};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Query, Request, State};
@@ -404,12 +404,18 @@ async fn admin_verify_token(State(state): State<AdminExtState>, body: Body) -> R
         .get("uti")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let iat = claims_val.get("iat").and_then(Value::as_i64).unwrap_or(0);
+    let issued = Issued::of_token(
+        claims_val.get("iat").and_then(Value::as_i64).unwrap_or(0),
+        claims_val
+            .get("rh")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
 
     let revoked = match (tid, oid) {
         (Some(t), Some(o)) => state
             .store
-            .revocation_not_before(t, o, appid, uti, iat)
+            .revocation_not_before(t, o, appid, uti, issued)
             .await
             .ok()
             .flatten()
@@ -629,7 +635,13 @@ async fn admin_mint_token(
             },
             str::to_owned,
         );
-    let now = state.clock.now_millis() / 1000;
+    let Ok(issued) = state.store.issued_now().await else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({ "error": "store read failed" }),
+        );
+    };
+    let now = issued.at_secs;
     let ttl = req.ttl_secs.unwrap_or(tenant.access_token_ttl_secs).max(1);
     let exp = now + ttl;
     let sub_override = req
@@ -681,7 +693,7 @@ async fn admin_mint_token(
         claim_sources: std::collections::BTreeMap::new(),
         xms_cc: Vec::new(),
         uti: Uuid::new_v4().simple().to_string(),
-        rh: "0.AZGUARD".to_owned(),
+        rh: issued.rh(),
     };
     fit_claims_to_version(&mut claims, version);
 

@@ -139,6 +139,7 @@ Every operation is tracked in the canonical conformance manifest [`crates/azguar
   - Directory contract for other products ([ADR-0006](../adr.d/0006-serve-the-shared-directory-contract.md)): `GET /v1.0/directoryObjects/{id}` and, for a user, group or service principal, `POST .../checkMemberGroups` (at most 20 ids) and `POST .../getMemberGroups` under `/v1.0/directoryObjects/{id}` or `/v1.0/users/{id}`.
 - **Continuous Access Evaluation (CAE) & Revocation:**
   - Admin API `POST /admin/tokens/revoke` (by `oid`, `tid`, `appid`, or `uti`) updates a per-principal `not_before` / revocation event.
+  - Within the revocation's second, the revocation's sequence number decides: each access token carries the number of the newest revocation when it was issued in its opaque `rh` claim (`0.AZGUARD.<number>`), and codes and refresh tokens store it, so a revocation stops what was issued before it in that second but not a new sign-in ([ADR-0008](../adr.d/0008-order-revocations-within-a-second.md)).
   - Supports `claims` parameter challenges and `WWW-Authenticate` CAE challenge helpers + `xms_cc: ["CP1"]` token capability tracking.
 - **`AADSTS*` Error Fidelity & Fault Presets:**
   - Authentic Entra error JSON (`error`, `error_description` with `AADSTS*` code, `error_codes`, `timestamp`, `trace_id`, `correlation_id`) for invalid client (`AADSTS700016`), bad secret (`AADSTS7000215`), unconsented scope (`AADSTS65001`), expired grant (`AADSTS70008`), CAE challenge (`AADSTS50076`), plus `azuniverse-faults` rules for `429` throttling and JWKS `503` outages.
@@ -199,16 +200,16 @@ An FSTOP pack adds an `azguard` component providing `entra-auth/v1` (OIDC author
 
 ## 8. Persistence model (SQLite WAL)
 
-Backed by `azuniverse-store` (`=0.4.0`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`). The schema is at migration 5 (`azguard doctor` reports it); times are whole seconds except on `signing_keys`:
+Backed by `azuniverse-store` (`=0.4.0`, dedicated writer actor + concurrent WAL reader pool, or shared-cache `:memory:`). The schema is at migration 6 (`azguard doctor` reports it); times are whole seconds except on `signing_keys`:
 
 - `signing_keys`: `(kid, state [active|verify_only], pkcs8_der, created_at_ms, retired_at_ms)`. `DELETE /admin/keys/{kid}` removes a key.
 - `tenants`: `(tenant_id, name, domain, access_token_ttl_secs, refresh_token_ttl_secs, group_overage_threshold)`.
 - `applications`: `(tenant_id, client_id, object_id, display_name, identifier_uris_json, access_token_version, client_secret, managed_identity, app_roles_json, scopes_json, redirect_uris_json, federated_subjects_json, federated_issuers_json, certificates_json)`.
 - `users`: `(tenant_id, oid, upn, display_name, email, groups_json)`.
 - `role_assignments`: `(tenant_id, resource_client_id, principal_oid, roles_json, scopes_json)`.
-- `auth_codes`: `(code_hash, tenant_id, client_id, user_oid, redirect_uri, scope, nonce, code_challenge, code_challenge_method, expires_at_secs, consumed_at_secs)`.
-- `refresh_tokens`: `(token_hash, family_id, tenant_id, client_id, user_oid, scope, issued_at_secs, expires_at_secs, revoked_at_secs)`.
-- `device_codes`: `(device_code_hash, user_code, tenant_id, client_id, scope, status [pending|approved|denied|consumed], user_oid, expires_at_secs)`.
+- `auth_codes`: `(code_hash, tenant_id, client_id, user_oid, redirect_uri, scope, nonce, code_challenge, code_challenge_method, expires_at_secs, consumed_at_secs, issued_at_secs, revocation_seq)`.
+- `refresh_tokens`: `(token_hash, family_id, tenant_id, client_id, user_oid, scope, issued_at_secs, expires_at_secs, revoked_at_secs, revocation_seq)`.
+- `device_codes`: `(device_code_hash, user_code, tenant_id, client_id, scope, status [pending|approved|denied|consumed], user_oid, expires_at_secs, approved_at_secs, revocation_seq)`; `revocation_seq` is the largest `revocations.id` when the row was issued or approved.
 - `revocations`: `(id, tenant_id, subject_kind [oid|appid|uti], subject_id, not_before_secs, reason)`.
 
 ---
