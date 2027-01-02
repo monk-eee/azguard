@@ -4,6 +4,25 @@ All notable changes to Azguard are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `serve` prints where it listens and where the admin token is on standard output, once it is
+  ready: `azguard entra: <url>`, `azguard admin: <url>`, then `azguard admin token file: <path>`
+  or `azguard admin token variable: <name>`, as Azcipher does. Scripts can read the ports
+  `--port 0` and `--admin-port 0` chose from there; the JSON or text log on standard error is
+  unchanged.
+- CI replays the README's `<!-- replay -->` blocks (`azguard --version`, `azguard --help`,
+  and an in-memory `serve` probed on `/readyz`, `/healthz` and OpenID discovery) against the
+  build on every system the Rust checks run on, with Azuniverse's shared `replay-docs.py` and
+  a new [replay.toml](replay.toml); see
+  [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
+
+### Fixed
+
+- `azguard --help` starts with Azguard's own description instead of the description of
+  Azuniverse's shared runtime flags ("Flags shared by every product…"); `azguard -h` was
+  already right. The README's replayed `azguard --help` block now checks that description.
+
 ## [0.4.0] - 2026-12-31
 
 **Upgrading from 0.3.2:** this release is built on Azuniverse 0.4.0 and protects the admin API.

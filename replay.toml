@@ -1,0 +1,19 @@
+# Replays the `<!-- replay -->` console blocks in this repository's pages against the
+# workspace build with Azuniverse's shared scripts/replay-docs.py (Azuniverse ADR-0032).
+program = "azguard"
+package = "azguard"
+env_prefix = "AZGUARD_"
+host_subcommands = ["serve"]
+# `serve` is ready once it has said where the admin token is, its last startup line.
+ready = '^azguard admin token( file| variable)?: '
+
+# Entra OIDC, OAuth 2.0 and Managed Identity, HTTPS with --tls-generate or a certificate.
+[[ports]]
+port = 10050
+announce = '^azguard entra: https?://[^:/]+:(\d+)/?$'
+flag = "--port"
+
+[[ports]]
+port = 10051
+announce = '^azguard admin: http://[^:/]+:(\d+)/?$'
+flag = "--admin-port"
